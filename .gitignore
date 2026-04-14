@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment / secrets
+.env
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs and generated outputs
+output/
+
+# ETL-generated data
+data/
+/notebooks/
+
+# Windows / Office temp files
+excel/~$*.xlsx

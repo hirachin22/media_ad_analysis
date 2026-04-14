@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+ENV_PATH = ROOT_DIR / ".env"
+
+if ENV_PATH.exists():
+    load_dotenv(ENV_PATH)
+
+
+def _to_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _to_csv_list(value: str | None, default: list[str]) -> list[str]:
+    if not value:
+        return default
+    items = [item.strip() for item in value.split(",")]
+    return [item for item in items if item]
+
+
+def _resolve_path(path_str: str, fallback_relative: str) -> Path:
+    path = Path(path_str) if path_str else ROOT_DIR / fallback_relative
+    return path if path.is_absolute() else (ROOT_DIR / path).resolve()
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    db_host: str
+    db_port: int
+    db_name: str
+    db_user: str
+    db_password: str
+
+    download_dir: str
+    processed_dir: str
+    dropbox_inbox_dir: str
+    dropbox_export_dir: str
+    dropbox_archive_dir: str
+    log_dir: str
+    state_dir: str
+    sql_dir: str
+
+    selenium_base_url: str
+    selenium_login_url: str
+    selenium_username: str
+    selenium_password: str
+    selenium_headless: bool
+    selenium_workflows_file: str
+    selenium_site_name: str
+
+    findin_raw_table: str
+    findin_clean_table: str
+    findin_clean_table_if_exists: str
+    dropbox_table: str
+    dropbox_table_if_exists: str
+    view_sql_files: list[str]
+    powerquery_view_name: str
+    powerquery_export_filename: str
+    findin_required_columns: list[str]
+
+    @property
+    def db_url(self) -> str:
+        return (
+            f"postgresql+psycopg2://{self.db_user}:{self.db_password}"
+            f"@{self.db_host}:{self.db_port}/{self.db_name}"
+        )
+
+    @property
+    def download_dir_path(self) -> Path:
+        return _resolve_path(self.download_dir, "data/raw")
+
+    @property
+    def processed_dir_path(self) -> Path:
+        return _resolve_path(self.processed_dir, "data/processed")
+
+    @property
+    def dropbox_inbox_dir_path(self) -> Path:
+        return _resolve_path(self.dropbox_inbox_dir, "data/dropbox/inbox")
+
+    @property
+    def dropbox_export_dir_path(self) -> Path:
+        return _resolve_path(self.dropbox_export_dir, "data/dropbox/export")
+
+    @property
+    def dropbox_archive_dir_path(self) -> Path:
+        return _resolve_path(self.dropbox_archive_dir, "data/dropbox/archive")
+
+    @property
+    def log_dir_path(self) -> Path:
+        return _resolve_path(self.log_dir, "output/logs")
+
+    @property
+    def state_dir_path(self) -> Path:
+        return _resolve_path(self.state_dir, "output/state")
+
+    @property
+    def sql_dir_path(self) -> Path:
+        return _resolve_path(self.sql_dir, "toridoll_pg_sql/sql")
+
+    @property
+    def selenium_workflows_file_path(self) -> Path:
+        return _resolve_path(self.selenium_workflows_file, "scripts/etl/selenium_workflows.json")
+
+    def ensure_directories(self) -> None:
+        directories = [
+            self.download_dir_path,
+            self.processed_dir_path,
+            self.dropbox_inbox_dir_path,
+            self.dropbox_export_dir_path,
+            self.dropbox_archive_dir_path,
+            self.log_dir_path,
+            self.state_dir_path,
+        ]
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def from_env(cls) -> "AppSettings":
+        return cls(
+            db_host=os.getenv("DB_HOST", "localhost"),
+            db_port=int(os.getenv("DB_PORT", "5432")),
+            db_name=os.getenv("DB_NAME", "media_ad_analysis"),
+            db_user=os.getenv("DB_USER", "postgres"),
+            db_password=os.getenv("DB_PASSWORD", ""),
+            download_dir=os.getenv("DOWNLOAD_DIR", "data/raw"),
+            processed_dir=os.getenv("PROCESSED_DIR", "data/processed"),
+            dropbox_inbox_dir=os.getenv("DROPBOX_INBOX_DIR", "data/dropbox/inbox"),
+            dropbox_export_dir=os.getenv("DROPBOX_EXPORT_DIR", "data/dropbox/export"),
+            dropbox_archive_dir=os.getenv("DROPBOX_ARCHIVE_DIR", "data/dropbox/archive"),
+            log_dir=os.getenv("LOG_DIR", "output/logs"),
+            state_dir=os.getenv("STATE_DIR", "output/state"),
+            sql_dir=os.getenv("SQL_DIR", "toridoll_pg_sql/sql"),
+            selenium_base_url=os.getenv("SELENIUM_BASE_URL", ""),
+            selenium_login_url=os.getenv("SELENIUM_LOGIN_URL", ""),
+            selenium_username=os.getenv("SELENIUM_USERNAME", ""),
+            selenium_password=os.getenv("SELENIUM_PASSWORD", ""),
+            selenium_headless=_to_bool(os.getenv("SELENIUM_HEADLESS"), default=True),
+            selenium_workflows_file=os.getenv(
+                "SELENIUM_WORKFLOWS_FILE",
+                os.getenv(
+                    "SELENIUM_SELECTORS_FILE",
+                    "scripts/etl/selenium_workflows.json",
+                ),
+            ),
+            selenium_site_name=os.getenv("SELENIUM_SITE_NAME", "findin"),
+            findin_raw_table=os.getenv("FINDIN_RAW_TABLE", "raw.findin_raw"),
+            findin_clean_table=os.getenv("FINDIN_CLEAN_TABLE", "public.findin"),
+            findin_clean_table_if_exists=os.getenv("FINDIN_CLEAN_TABLE_IF_EXISTS", "replace"),
+            dropbox_table=os.getenv("DROPBOX_TABLE", "raw.dropbox_manual"),
+            dropbox_table_if_exists=os.getenv("DROPBOX_TABLE_IF_EXISTS", "append"),
+            view_sql_files=_to_csv_list(
+                os.getenv("VIEW_SQL_FILES"),
+                ["vw_findin_cleaned.sql", "vw_application_with_store.sql"],
+            ),
+            powerquery_view_name=os.getenv("POWERQUERY_VIEW_NAME", "vw_application_with_store"),
+            powerquery_export_filename=os.getenv(
+                "POWERQUERY_EXPORT_FILENAME",
+                "vw_application_with_store.csv",
+            ),
+            findin_required_columns=_to_csv_list(
+                os.getenv("FINDIN_REQUIRED_COLUMNS"),
+                ["応募者ID", "店舗コード", "応募日時", "媒体（中分類）", "媒体（大分類）"],
+            ),
+        )

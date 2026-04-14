@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+
+from .csv_transformer import add_metadata_columns, normalize_column_names, read_csv_with_fallback, trim_string_columns
+from .db_loader import DatabasePipeline
+from .settings import AppSettings
+
+
+def _sha256(file_path: Path) -> str:
+    digest = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_state(state_file: Path) -> dict:
+    if not state_file.exists():
+        return {"processed_hashes": []}
+    return json.loads(state_file.read_text(encoding="utf-8"))
+
+
+def _save_state(state_file: Path, state: dict) -> None:
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def ingest_dropbox_folder(
+    settings: AppSettings,
+    db: DatabasePipeline,
+    logger: logging.Logger,
+    run_id: str,
+) -> None:
+    inbox = settings.dropbox_inbox_dir_path
+    archive = settings.dropbox_archive_dir_path
+    state_file = settings.state_dir_path / "dropbox_ingest_state.json"
+
+    inbox.mkdir(parents=True, exist_ok=True)
+    archive.mkdir(parents=True, exist_ok=True)
+
+    state = _load_state(state_file)
+    processed_hashes = set(state.get("processed_hashes", []))
+
+    csv_files = sorted(inbox.glob("*.csv"))
+    if not csv_files:
+        logger.info("Dropbox取込対象なし: %s", inbox)
+        return
+
+    logger.info("Dropbox取込開始: %s 件", len(csv_files))
+    for csv_file in csv_files:
+        file_hash = _sha256(csv_file)
+        if file_hash in processed_hashes:
+            logger.info("既処理のためスキップ: %s", csv_file.name)
+            continue
+
+        logger.info("Dropbox CSV読込: %s", csv_file.name)
+        df = read_csv_with_fallback(csv_file)
+        df = normalize_column_names(df)
+        df = trim_string_columns(df)
+        df = add_metadata_columns(df, csv_file, run_id)
+        db.load_dataframe_to_table(
+            df,
+            settings.dropbox_table,
+            if_exists=settings.dropbox_table_if_exists,
+        )
+
+        processed_hashes.add(file_hash)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        archived_file = archive / f"{csv_file.stem}_{timestamp}{csv_file.suffix}"
+        csv_file.rename(archived_file)
+        logger.info("Dropbox CSVをアーカイブへ移動: %s", archived_file.name)
+
+    state["processed_hashes"] = sorted(processed_hashes)
+    _save_state(state_file, state)
+    logger.info("Dropbox取込完了")
