@@ -12,9 +12,9 @@ from scripts.etl.pipeline import ETLPipeline
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run media ad ETL pipeline")
-    parser.add_argument("--date-from", help="Selenium download start date (YYYY-MM-DD)")
-    parser.add_argument("--date-to", help="Selenium download end date (YYYY-MM-DD)")
-    parser.add_argument("--selenium-site", help="Site key in Selenium workflow config")
+    parser.add_argument("--date-from", help="Selenium download start date (YYYY-MM-DD, optional)")
+    parser.add_argument("--date-to", help="Selenium download end date (YYYY-MM-DD, optional)")
+    parser.add_argument("--selenium-site", help="Site key in Selenium site implementation registry")
     parser.add_argument("--source-csv", help="Use local CSV instead of Selenium download")
     parser.add_argument(
         "--skip-download",
@@ -25,6 +25,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--skip-dropbox-ingest",
         action="store_true",
         help="Skip Dropbox ingestion step",
+    )
+    parser.add_argument(
+        "--skip-mart-refresh",
+        action="store_true",
+        help="Skip stg/mart refresh SQL step",
     )
     parser.add_argument(
         "--skip-view-refresh",
@@ -49,6 +54,7 @@ def main() -> None:
         source_csv=args.source_csv,
         skip_download=args.skip_download,
         skip_dropbox_ingest=args.skip_dropbox_ingest,
+        skip_mart_refresh=args.skip_mart_refresh,
         skip_view_refresh=args.skip_view_refresh,
         export_powerquery_csv=args.export_powerquery_csv,
     )

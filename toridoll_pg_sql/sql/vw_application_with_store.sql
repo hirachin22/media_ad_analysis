@@ -1,29 +1,8 @@
 SELECT
     ar."年月",
-    CASE
-        WHEN regexp_replace(ar."媒体くくり", '[[:space:]　]+'::text, ''::text, 'g'::text) LIKE 'ユメックス%'::text THEN 'WEB（一括掲載）'::text
-        WHEN ar."媒体くくり" = 'タウンワーク（上位プラン）'::text THEN '自社ホームページ'::text
-        WHEN ar."媒体（中分類）" = '自社ホームページ'::text THEN '自社ホームページ'::text
-        WHEN ar."媒体（中分類）" = 'Indeed Plus'::text THEN '自社ホームページ'::text
-        WHEN ar."媒体くくり" = 'タウンワーク'::text THEN '自社ホームページ'::text
-        WHEN ar."媒体くくり" = 'マイベストジョブ(本社一括)'::text THEN 'その他'::text
-        WHEN ar."媒体くくり" = 'アルバイトNEXT'::text THEN 'その他'::text
-        ELSE ar."媒体（大分類）"
-    END AS "媒体（大分類）",
-    CASE
-        WHEN regexp_replace(ar."媒体くくり", '[[:space:]　]+'::text, ''::text, 'g'::text) LIKE 'ユメックス%'::text THEN 'ユメックスネット'::text
-        WHEN ar."媒体くくり" = 'タウンワーク'::text THEN 'Indeed Plus'::text
-        WHEN ar."媒体くくり" = 'IndeedPlus'::text THEN 'Indeed Plus'::text
-        WHEN ar."媒体くくり" = 'マイベストジョブ(本社一括)'::text THEN 'その他'::text
-        WHEN ar."媒体くくり" = 'アルバイトNEXT'::text THEN 'その他'::text
-        ELSE ar."媒体（中分類）"
-    END AS "媒体（中分類）",
-    CASE
-        WHEN ar."媒体くくり" = 'タウンワーク'::text THEN 'Indeed（有料）'::text
-        WHEN ar."媒体くくり" = 'IndeedPlus'::text THEN 'Indeed（有料）'::text
-        WHEN ar."媒体くくり" = '自社HP'::text THEN 'ジョブギア'::text
-        ELSE ar."媒体くくり"
-    END AS "媒体くくり",
+    ar."媒体（大分類）",
+    ar."媒体（中分類）",
+    ar."媒体くくり",
     ar."店舗コード",
     ar."求人費",
     ar."応募数",

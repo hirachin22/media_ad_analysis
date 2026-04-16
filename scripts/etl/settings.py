@@ -27,7 +27,9 @@ def _to_csv_list(value: str | None, default: list[str]) -> list[str]:
 
 
 def _resolve_path(path_str: str, fallback_relative: str) -> Path:
-    path = Path(path_str) if path_str else ROOT_DIR / fallback_relative
+    raw_path = path_str or fallback_relative
+    expanded_path = os.path.expanduser(os.path.expandvars(raw_path))
+    path = Path(expanded_path)
     return path if path.is_absolute() else (ROOT_DIR / path).resolve()
 
 
@@ -52,8 +54,11 @@ class AppSettings:
     selenium_login_url: str
     selenium_username: str
     selenium_password: str
+    selenium_findin_username: str
+    selenium_findin_password: str
+    selenium_jom_username: str
+    selenium_jom_password: str
     selenium_headless: bool
-    selenium_workflows_file: str
     selenium_site_name: str
 
     findin_raw_table: str
@@ -61,6 +66,16 @@ class AppSettings:
     findin_clean_table_if_exists: str
     dropbox_table: str
     dropbox_table_if_exists: str
+    stg_applicant_bucketed_table: str
+    stg_ad_cost_bucketed_table: str
+    mart_applicant_monthly_table: str
+    mart_ad_cost_monthly_table: str
+    mart_applicant_ad_cost_monthly_table: str
+    dim_media_bucket_rule_table: str
+    dim_store_key_map_table: str
+    secure_applicant_pii_map_table: str
+    dropbox_required_columns: list[str]
+    mart_refresh_sql_files: list[str]
     view_sql_files: list[str]
     powerquery_view_name: str
     powerquery_export_filename: str
@@ -105,9 +120,17 @@ class AppSettings:
     def sql_dir_path(self) -> Path:
         return _resolve_path(self.sql_dir, "toridoll_pg_sql/sql")
 
-    @property
-    def selenium_workflows_file_path(self) -> Path:
-        return _resolve_path(self.selenium_workflows_file, "scripts/etl/selenium_workflows.json")
+    def get_site_credentials(self, site_name: str) -> tuple[str, str]:
+        normalized = site_name.strip().lower()
+        if normalized == "findin":
+            username = self.selenium_findin_username or self.selenium_username
+            password = self.selenium_findin_password or self.selenium_password
+            return username, password
+        if normalized == "jom":
+            username = self.selenium_jom_username or self.selenium_username
+            password = self.selenium_jom_password or self.selenium_password
+            return username, password
+        return self.selenium_username, self.selenium_password
 
     def ensure_directories(self) -> None:
         directories = [
@@ -142,20 +165,57 @@ class AppSettings:
             selenium_login_url=os.getenv("SELENIUM_LOGIN_URL", ""),
             selenium_username=os.getenv("SELENIUM_USERNAME", ""),
             selenium_password=os.getenv("SELENIUM_PASSWORD", ""),
+            selenium_findin_username=os.getenv("SELENIUM_FINDIN_USERNAME", ""),
+            selenium_findin_password=os.getenv("SELENIUM_FINDIN_PASSWORD", ""),
+            selenium_jom_username=os.getenv("SELENIUM_JOM_USERNAME", ""),
+            selenium_jom_password=os.getenv("SELENIUM_JOM_PASSWORD", ""),
             selenium_headless=_to_bool(os.getenv("SELENIUM_HEADLESS"), default=True),
-            selenium_workflows_file=os.getenv(
-                "SELENIUM_WORKFLOWS_FILE",
-                os.getenv(
-                    "SELENIUM_SELECTORS_FILE",
-                    "scripts/etl/selenium_workflows.json",
-                ),
-            ),
             selenium_site_name=os.getenv("SELENIUM_SITE_NAME", "findin"),
-            findin_raw_table=os.getenv("FINDIN_RAW_TABLE", "raw.findin_raw"),
+            findin_raw_table=os.getenv("FINDIN_RAW_TABLE", "raw.applicant_raw"),
             findin_clean_table=os.getenv("FINDIN_CLEAN_TABLE", "public.findin"),
             findin_clean_table_if_exists=os.getenv("FINDIN_CLEAN_TABLE_IF_EXISTS", "replace"),
-            dropbox_table=os.getenv("DROPBOX_TABLE", "raw.dropbox_manual"),
+            dropbox_table=os.getenv("DROPBOX_TABLE", "raw.ad_cost_raw"),
             dropbox_table_if_exists=os.getenv("DROPBOX_TABLE_IF_EXISTS", "append"),
+            stg_applicant_bucketed_table=os.getenv(
+                "STG_APPLICANT_BUCKETED_TABLE",
+                "stg.applicant_bucketed",
+            ),
+            stg_ad_cost_bucketed_table=os.getenv(
+                "STG_AD_COST_BUCKETED_TABLE",
+                "stg.ad_cost_bucketed",
+            ),
+            mart_applicant_monthly_table=os.getenv(
+                "MART_APPLICANT_MONTHLY_TABLE",
+                "mart.applicant_monthly",
+            ),
+            mart_ad_cost_monthly_table=os.getenv(
+                "MART_AD_COST_MONTHLY_TABLE",
+                "mart.ad_cost_monthly",
+            ),
+            mart_applicant_ad_cost_monthly_table=os.getenv(
+                "MART_APPLICANT_AD_COST_MONTHLY_TABLE",
+                "mart.applicant_ad_cost_monthly",
+            ),
+            dim_media_bucket_rule_table=os.getenv(
+                "DIM_MEDIA_BUCKET_RULE_TABLE",
+                "dim.media_bucket_rule",
+            ),
+            dim_store_key_map_table=os.getenv(
+                "DIM_STORE_KEY_MAP_TABLE",
+                "dim.store_key_map",
+            ),
+            secure_applicant_pii_map_table=os.getenv(
+                "SECURE_APPLICANT_PII_MAP_TABLE",
+                "secure.applicant_pii_map",
+            ),
+            dropbox_required_columns=_to_csv_list(
+                os.getenv("DROPBOX_REQUIRED_COLUMNS"),
+                ["申請番号", "取引先名", "掲載媒体名", "掲載日"],
+            ),
+            mart_refresh_sql_files=_to_csv_list(
+                os.getenv("MART_REFRESH_SQL_FILES"),
+                ["refresh_bucketed_mart.sql"],
+            ),
             view_sql_files=_to_csv_list(
                 os.getenv("VIEW_SQL_FILES"),
                 ["vw_findin_cleaned.sql", "vw_application_with_store.sql"],
@@ -167,6 +227,6 @@ class AppSettings:
             ),
             findin_required_columns=_to_csv_list(
                 os.getenv("FINDIN_REQUIRED_COLUMNS"),
-                ["応募者ID", "店舗コード", "応募日時", "媒体（中分類）", "媒体（大分類）"],
+                ["応募者ID", "店舗コード", "応募日時"],
             ),
         )

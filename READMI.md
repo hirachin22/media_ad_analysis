@@ -12,11 +12,9 @@ Windows常駐PCでも運用しやすい形で実行するためのプロジェ�
 - `scripts/gui_app.py`
 	- ETL制御画面本体（部分再実行・全体実行向け）
 - `scripts/etl/selenium_downloader.py`
-	- Seleniumの画面遷移を手順化した共通実行エンジン（複数サイト対応）
-- `scripts/etl/examples/selenium_workflows.example.json`
-	- サイトごとのSelenium手順定義ファイル（再利用・追加が容易）
-- `scripts/etl/selenium_workflows.json`
-	- 実運用で編集するワークフローファイル
+	- Selenium共通実行エンジン（サイト別Python実装をルーティング）
+- `scripts/etl/sites/`
+	- サイトごとのSelenium手順を記載するPython実装置き場
 - `scripts/etl/csv_transformer.py`
 	- CSV加工処理を明示的なステップで実装
 - `scripts/etl/db_loader.py`
@@ -41,27 +39,30 @@ pip install -r requirements.txt
 重要項目:
 
 - DB接続 (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`)
-- Selenium接続 (`SELENIUM_LOGIN_URL`, `SELENIUM_USERNAME`, `SELENIUM_PASSWORD`)
-- Seleniumワークフロー (`SELENIUM_WORKFLOWS_FILE`, `SELENIUM_SITE_NAME`)
+- Selenium接続 (`SELENIUM_LOGIN_URL`)
+- Selenium認証情報（サイト別推奨）
+	- findin: `SELENIUM_FINDIN_USERNAME`, `SELENIUM_FINDIN_PASSWORD`
+	- jom: `SELENIUM_JOM_USERNAME`, `SELENIUM_JOM_PASSWORD`
+	- 共通fallback: `SELENIUM_USERNAME`, `SELENIUM_PASSWORD`
+- Seleniumサイト指定 (`SELENIUM_SITE_NAME`)
 - フォルダパス (`DOWNLOAD_DIR`, `DROPBOX_INBOX_DIR`, `DROPBOX_EXPORT_DIR`)
+- stg/mart更新SQL (`MART_REFRESH_SQL_FILES`)
+- `FINDIN_REQUIRED_COLUMNS` は raw元データの必須列のみ指定（媒体分類列はDB側で付与）
+- `DROPBOX_REQUIRED_COLUMNS` も raw元データの必須列のみ指定（媒体分類列は付与列として別管理）
+- Dropbox取込では `媒体大くくり` を `媒体くくり` に自動統合（名称ゆれ対策）
 
-### 2-3. Seleniumワークフロー
+### 2-3. Seleniumサイト別実装
 
-`scripts/etl/selenium_workflows.json` の `TODO` を、
-実サイトのセレクタとURLに置き換えてください。
+Selenium手順はJSONではなく、サイトごとにPythonファイルへ実装します。
 
-`scripts/etl/examples/selenium_workflows.example.json` はサンプルとして残しています。
+- findin: `scripts/etl/sites/findin.py`
+- jom: `scripts/etl/sites/jom.py`
 
-サイトを追加したい場合は、`sites` 配下に新しいキーを追加して、
-`steps` に画面操作を順番に定義します。
+追加サイトを実装する場合:
 
-利用可能な action:
-
-- `open`: URLを開く
-- `fill`: 入力欄へ値を設定
-- `click`: 要素をクリック
-- `wait_visible`: 要素が見えるまで待機
-- `sleep`: 指定秒待機
+1. `scripts/etl/sites/<site>.py` を作成
+2. `download(...)` を実装
+3. `scripts/etl/sites/__init__.py` のレジストリへ追加
 
 ## 3. 実行方法
 
@@ -70,6 +71,17 @@ pip install -r requirements.txt
 ```powershell
 python scripts/run_pipeline.py --date-from 2026-04-01 --date-to 2026-04-14 --export-powerquery-csv
 ```
+
+応募者データのダウンロードだけ先に実行し、指定ファイルへ保存する場合:
+
+```powershell
+python scripts/download_applicant_csv.py --date-from 2026-04-01 --date-to 2026-04-14 --output-csv data/raw/applicant_latest.csv
+```
+
+findinで期間を省略した場合は、旧運用互換として「直近3か月 × 前半/後半」の6期間を取得し、
+半月ごとのCSVをそのまま保持します。
+
+`--output-csv` は単一期間ダウンロード時のみ指定してください。
 
 特定サイトを指定する場合:
 
@@ -119,8 +131,9 @@ GUIでは以下をボタンで実行できます。
 3. CSVをステップごとにクレンジング
 4. クレンジング後テーブルへ反映
 5. Dropbox受領フォルダのCSVを取込
-6. View更新SQLを実行
-7. 必要時、PowerQuery向けCSVをDropboxへ出力
+6. stg/mart更新SQLを実行（`MART_REFRESH_SQL_FILES`）
+7. View更新SQLを実行
+8. 必要時、PowerQuery向けCSVをDropboxへ出力
 
 ## 5. 生成される主な場所
 
@@ -134,4 +147,87 @@ GUIでは以下をボタンで実行できます。
 - DB本体をDropboxへ置く運用は非推奨です（同期競合・破損リスク）。
 - Dropboxは受け渡しファイル置き場として利用してください。
 - PowerQueryは可能であればDBのViewへ直接接続する方が管理しやすいです。
+
+## 7. 応募者PIIマスク運用
+
+- 生成SQL: `toridoll_pg_sql/sql/create_applicant_masking_layer.sql`
+- 対象生データ: `raw.applicant_raw`
+- 対応表(復元用): `secure.applicant_pii_map`
+- 一般向けView(マスク): `stg.v_applicant_masked`
+- 応募者IDのみ残すView: `stg.v_applicant_with_applicant_id`
+- 復元View(要キー): `secure.v_applicant_restore`
+
+初回/更新時に対応表を作る例:
+
+```sql
+SELECT secure.refresh_applicant_pii_map('HMAC_KEY', 'ENC_KEY');
+```
+
+復元Viewを使う例（権限者のみ）:
+
+```sql
+SET app.mask_enc_key = 'ENC_KEY';
+SELECT * FROM secure.v_applicant_restore LIMIT 10;
+```
+
+## 8. 本番環境初期化チェックリスト（PII運用含む）
+
+本番専用の手順は `PROD_RUNBOOK.md` を参照してください。
+
+前提:
+
+- 本番実行PCの Windows Credential Manager に以下2つを登録済み
+	- `media_ad_analysis/prd/HMAC_KEY`
+	- `media_ad_analysis/prd/ENC_KEY`
+- 本番DBが未作成の間は、PIIマップ更新（`secure.refresh_applicant_pii_map`）は未実施で問題ありません。
+
+本番DBを作成したら、以下の順で実施してください。
+
+1. DDL適用
+
+```powershell
+$env:PGPASSWORD = '<DB_PASSWORD>'
+& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5432 -U postgres -d media_ad_analysis -v ON_ERROR_STOP=1 -f "toridoll_pg_sql/sql/create_raw_tables.sql"
+& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5432 -U postgres -d media_ad_analysis -v ON_ERROR_STOP=1 -f "toridoll_pg_sql/sql/create_applicant_masking_layer.sql"
+& "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5432 -U postgres -d media_ad_analysis -v ON_ERROR_STOP=1 -f "toridoll_pg_sql/sql/create_bucketed_mart_tables.sql"
+```
+
+2. 初回データ取込（raw）を実施
+
+```powershell
+python scripts/run_pipeline.py --skip-view-refresh --skip-dropbox-ingest
+```
+
+3. Credential Manager から prd キーを取得して PIIマップ更新
+
+```powershell
+Import-Module CredentialManager
+$hmacKey = (Get-StoredCredential -Target "media_ad_analysis/prd/HMAC_KEY").Password
+$encKey  = (Get-StoredCredential -Target "media_ad_analysis/prd/ENC_KEY").Password
+$env:PGPASSWORD = '<DB_PASSWORD>'
+
+$sql = @"
+SELECT secure.refresh_applicant_pii_map('$hmacKey', '$encKey');
+"@
+
+$sql | & "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5432 -U postgres -d media_ad_analysis -v ON_ERROR_STOP=1
+```
+
+4. 件数確認
+
+```sql
+SELECT count(*) AS raw_count FROM raw.applicant_raw;
+SELECT count(*) AS pii_map_count FROM secure.applicant_pii_map;
+```
+
+5. 復元View確認（必要時のみ、権限者のみ）
+
+```powershell
+$sql = @"
+SET app.mask_enc_key = '$encKey';
+SELECT * FROM secure.v_applicant_restore LIMIT 5;
+"@
+
+$sql | & "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5432 -U postgres -d media_ad_analysis -v ON_ERROR_STOP=1
+```
 
