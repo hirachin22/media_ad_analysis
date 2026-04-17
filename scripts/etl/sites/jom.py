@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from selenium.common.exceptions import NoAlertPresentException, TimeoutException
+from selenium.common.exceptions import ElementNotInteractableException, NoAlertPresentException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support import expected_conditions as EC
@@ -96,9 +96,9 @@ class JomSiteDownloader:
         wait_seconds = max(self.timeout_seconds, 30)
 
         downloader.log_step(4, self.site_name, f"検索条件を入力: {date_start} - {date_end}")
-        downloader.click(driver, "xpath", "//h2[text()='検索エリア']", wait_seconds)
-        downloader.fill(driver, "id", "listing_date_start", date_start, wait_seconds)
-        downloader.fill(driver, "id", "listing_date_end", date_end, wait_seconds)
+        self._ensure_search_area_open(driver, wait_seconds)
+        self._set_input_value(driver, "listing_date_start", date_start, wait_seconds)
+        self._set_input_value(driver, "listing_date_end", date_end, wait_seconds)
 
         downloader.click(
             driver,
@@ -114,6 +114,42 @@ class JomSiteDownloader:
 
         downloader.click(driver, "xpath", "//div[normalize-space(text())='リスト出力']", wait_seconds)
         self._accept_alerts(driver, max_alerts=4)
+
+    def _ensure_search_area_open(self, driver: WebDriver, wait_seconds: int) -> None:
+        header = WebDriverWait(driver, wait_seconds).until(
+            EC.presence_of_element_located((By.XPATH, "//h2[text()='検索エリア']"))
+        )
+        date_input = WebDriverWait(driver, wait_seconds).until(
+            EC.presence_of_element_located((By.ID, "listing_date_start"))
+        )
+        if not date_input.is_displayed():
+            header.click()
+            WebDriverWait(driver, wait_seconds).until(lambda _: date_input.is_displayed())
+
+    def _set_input_value(self, driver: WebDriver, element_id: str, value: str, wait_seconds: int) -> None:
+        element = WebDriverWait(driver, wait_seconds).until(
+            EC.presence_of_element_located((By.ID, element_id))
+        )
+
+        try:
+            if element.is_displayed() and element.is_enabled():
+                element.clear()
+                element.send_keys(value)
+                return
+        except ElementNotInteractableException:
+            pass
+
+        # hidden/readOnly入力のケースはJSで値を入れてchangeイベントを発火する。
+        driver.execute_script(
+            """
+            arguments[0].removeAttribute('readonly');
+            arguments[0].value = arguments[1];
+            arguments[0].dispatchEvent(new Event('input', { bubbles: true }));
+            arguments[0].dispatchEvent(new Event('change', { bubbles: true }));
+            """,
+            element,
+            value,
+        )
 
     def _accept_alerts(self, driver: WebDriver, max_alerts: int) -> None:
         for _ in range(max_alerts):

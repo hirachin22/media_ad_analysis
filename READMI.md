@@ -9,6 +9,8 @@ Windows常駐PCでも運用しやすい形で実行するためのプロジェ�
 	- 手動実行とタスクスケジューラ実行の共通エントリ
 - `scripts/run_gui.py`
 	- GUI起動エントリ（ボタンで各機能を個別実行）
+- `scripts/refresh_master_tables.py`
+	- 変換マスタExcelからdim/storeテーブルを全量更新する専用エントリ
 - `scripts/gui_app.py`
 	- ETL制御画面本体（部分再実行・全体実行向け）
 - `scripts/etl/selenium_downloader.py`
@@ -46,10 +48,17 @@ pip install -r requirements.txt
 	- 共通fallback: `SELENIUM_USERNAME`, `SELENIUM_PASSWORD`
 - Seleniumサイト指定 (`SELENIUM_SITE_NAME`)
 - フォルダパス (`DOWNLOAD_DIR`, `DROPBOX_INBOX_DIR`, `DROPBOX_EXPORT_DIR`)
+- マスタ設定 (`MASTER_DIR`, `MASTER_FINDIN_MEDIA_BUCKET_FILE`, `MASTER_BI_MEDIA_BUCKET_FILE`, `MASTER_MEDIA_CLASSIFICATION_FILE`, `MASTER_STORE_KEY_MAP_FILE`, `MASTER_STORE_LIST_FILE`)
+- 店舗マスタ投入先テーブル (`STORE_MASTER_TABLE`)
 - stg/mart更新SQL (`MART_REFRESH_SQL_FILES`)
 - `FINDIN_REQUIRED_COLUMNS` は raw元データの必須列のみ指定（媒体分類列はDB側で付与）
 - `DROPBOX_REQUIRED_COLUMNS` も raw元データの必須列のみ指定（媒体分類列は付与列として別管理）
+- 応募者raw取込では `応募者ID + 応募者NO` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
+- 掲載費用raw取込では `申請番号 + CSM.店舗コード` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
 - Dropbox取込では `媒体大くくり` を `媒体くくり` に自動統合（名称ゆれ対策）
+- 掲載費用の業務変換（`合計` 行除外、`削除ステータス` 除外、`111401 -> 111402` 補正）はDB側SQLで実施
+- 応募者の結合前加工（年月/年齢くくり/学生チェック/ステータス集計）は `application_result` ViewでDB側実施
+- 既存利用互換のため `application_result` Viewは維持し、最終データは `mart.application_result_final` テーブルへ反映
 
 ### 2-3. Seleniumサイト別実装
 
@@ -95,6 +104,24 @@ python scripts/run_pipeline.py --selenium-site findin --date-from 2026-04-01 --d
 python scripts/run_pipeline.py --source-csv data/raw/sample.csv --skip-dropbox-ingest
 ```
 
+マスタ更新を一時的に止める場合:
+
+```powershell
+python scripts/run_pipeline.py --skip-master-refresh
+```
+
+マスタテーブルだけ更新する場合:
+
+```powershell
+python scripts/refresh_master_tables.py
+```
+
+または:
+
+```powershell
+scripts\refresh_master_tables.bat
+```
+
 ### 3-3. バッチ実行（Windows）
 
 ```powershell
@@ -120,6 +147,7 @@ GUIでは以下をボタンで実行できます。
 - CSVクレンジングのみ
 - クレンジング済みDB反映のみ
 - Dropbox取込のみ
+- マスタテーブル更新のみ（全量入替）
 - View更新のみ
 - PowerQuery CSV出力のみ
 - 全工程まとめて実行
@@ -131,9 +159,38 @@ GUIでは以下をボタンで実行できます。
 3. CSVをステップごとにクレンジング
 4. クレンジング後テーブルへ反映
 5. Dropbox受領フォルダのCSVを取込
-6. stg/mart更新SQLを実行（`MART_REFRESH_SQL_FILES`）
-7. View更新SQLを実行
-8. 必要時、PowerQuery向けCSVをDropboxへ出力
+6. マスタテーブルを全量更新（`dim.media_bucket_rule` / `dim.store_key_map` / `dim.store`）
+7. stg/mart更新SQLを実行（`MART_REFRESH_SQL_FILES`）
+8. View更新SQL / 最終データ反映SQLを実行（`VIEW_SQL_FILES`）
+9. 必要時、PowerQuery向けCSVをDropboxへ出力
+
+### 4-1. 店舗一覧マスタ（store）更新の仕様
+
+- 対象ファイル: `MASTER_STORE_LIST_FILE`（既定: `store_master.xlsx`）
+- 取込先テーブル: `STORE_MASTER_TABLE`（既定: `dim.store`）
+- キー列: `CSM店舗コード`（必須）
+- 取込時の整形:
+	- 列名正規化を実施
+	- `CSM店舗コード` の末尾 `.0` を除去
+	- `CSM店舗コード` が空の行は除外
+	- `CSM店舗コード` 重複時は後勝ちで採用
+- 列構成:
+	- 店舗一覧Excelの実列
+	- 既定列セット（店舗関連の主要列）
+	- `vw_application_with_store.sql` の `st."..."` 参照列
+	- 上記を結合した列集合で `dim.store` を更新
+- テーブル整備:
+	- `dim.store` が未作成なら自動作成
+	- 不足列は `ALTER TABLE ADD COLUMN` で自動追加
+	- `CSM店舗コード` にインデックスを作成（存在しない場合）
+
+### 4-2. 最終データテーブル（application_result互換維持）
+
+- 互換View: `application_result`（既存利用先向け）
+- 最終データテーブル: `mart.application_result_final`
+- 反映SQL: `refresh_application_result_final_table.sql`
+- 更新方式: 全件入替（TRUNCATE + INSERT）
+- `vw_application_with_store` は `mart.application_result_final` を参照
 
 ## 5. 生成される主な場所
 
@@ -147,6 +204,23 @@ GUIでは以下をボタンで実行できます。
 - DB本体をDropboxへ置く運用は非推奨です（同期競合・破損リスク）。
 - Dropboxは受け渡しファイル置き場として利用してください。
 - PowerQueryは可能であればDBのViewへ直接接続する方が管理しやすいです。
+- マスタ更新を実行する場合は、`MASTER_STORE_LIST_FILE` / `MASTER_STORE_KEY_MAP_FILE` / `STORE_MASTER_TABLE` の設定値を事前確認してください。
+
+## 6.1 直近反映した実装（2026-04）
+
+- 応募者raw取込をキー同期へ変更
+	- キー: `応募者ID + 応募者NO`
+	- 同一キー: 更新、ファイル側のみ: 追記、DB側のみ: 削除
+- 掲載費用raw取込をキー同期へ変更
+	- キー: `申請番号 + CSM.店舗コード`
+	- 同一キー: 更新、ファイル側のみ: 追記、DB側のみ: 削除
+- 店舗一覧マスタ（store）取込を追加
+	- `MASTER_STORE_LIST_FILE` / `STORE_MASTER_TABLE` 設定を追加
+	- 列自動補完・不足列自動追加・インデックス作成を実装
+- 最終データを別テーブル化
+	- `application_result` は互換維持
+	- 最終データは `mart.application_result_final` へ反映
+	- `vw_application_with_store` の参照元を `mart.application_result_final` へ変更
 
 ## 7. 応募者PIIマスク運用
 

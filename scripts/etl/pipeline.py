@@ -9,6 +9,7 @@ from .csv_transformer import clean_findin_csv
 from .db_loader import DatabasePipeline
 from .dropbox_ingest import ingest_dropbox_folder
 from .logging_utils import build_logger
+from .master_ingest import refresh_master_tables
 from .selenium_downloader import SeleniumDownloader
 from .settings import AppSettings
 
@@ -25,6 +26,7 @@ class ETLPipeline:
         selenium_site: str | None = None,
         skip_download: bool = False,
         skip_dropbox_ingest: bool = False,
+        skip_master_refresh: bool = False,
         skip_mart_refresh: bool = False,
         skip_view_refresh: bool = False,
         export_powerquery_csv: bool = False,
@@ -47,11 +49,11 @@ class ETLPipeline:
         )
         logger.info("対象CSV件数: %s", len(source_paths))
 
-        logger.info("[PIPELINE STEP 1/7] rawテーブルへ取込")
+        logger.info("[PIPELINE STEP 1/8] rawテーブルへ取込")
         for source_path in source_paths:
             db.load_raw_csv_file(source_path, self.settings.findin_raw_table, run_id=run_id)
 
-        logger.info("[PIPELINE STEP 2/7] CSVクレンジング")
+        logger.info("[PIPELINE STEP 2/8] CSVクレンジング")
         cleaned_frames: list[pd.DataFrame] = []
         for idx, source_path in enumerate(source_paths, start=1):
             cleaned_csv_path = self.settings.processed_dir_path / f"findin_cleaned_{run_id}_{idx:02d}.csv"
@@ -66,7 +68,7 @@ class ETLPipeline:
 
         merged_cleaned_df = pd.concat(cleaned_frames, ignore_index=True)
 
-        logger.info("[PIPELINE STEP 3/7] クレンジング済みデータをDBへ反映")
+        logger.info("[PIPELINE STEP 3/8] クレンジング済みデータをDBへ反映")
         db.load_dataframe_to_table(
             merged_cleaned_df,
             self.settings.findin_clean_table,
@@ -75,34 +77,40 @@ class ETLPipeline:
         )
 
         if not skip_dropbox_ingest:
-            logger.info("[PIPELINE STEP 4/7] Dropboxフォルダ取込")
+            logger.info("[PIPELINE STEP 4/8] Dropboxフォルダ取込")
             ingest_dropbox_folder(self.settings, db, logger, run_id)
         else:
-            logger.info("[PIPELINE STEP 4/7] Dropboxフォルダ取込をスキップ")
+            logger.info("[PIPELINE STEP 4/8] Dropboxフォルダ取込をスキップ")
+
+        if not skip_master_refresh:
+            logger.info("[PIPELINE STEP 5/8] マスタテーブルを全量更新")
+            refresh_master_tables(self.settings, db, logger)
+        else:
+            logger.info("[PIPELINE STEP 5/8] マスタテーブル更新をスキップ")
 
         if not skip_mart_refresh:
-            logger.info("[PIPELINE STEP 5/7] stg/mart集計SQLを実行")
+            logger.info("[PIPELINE STEP 6/8] stg/mart集計SQLを実行")
             sql_files = [self.settings.sql_dir_path / filename for filename in self.settings.mart_refresh_sql_files]
             db.run_sql_files(sql_files)
         else:
-            logger.info("[PIPELINE STEP 5/7] stg/mart集計SQLをスキップ")
+            logger.info("[PIPELINE STEP 6/8] stg/mart集計SQLをスキップ")
 
         if not skip_view_refresh:
-            logger.info("[PIPELINE STEP 6/7] View更新SQLを実行")
+            logger.info("[PIPELINE STEP 7/8] View更新SQLを実行")
             sql_files = [self.settings.sql_dir_path / filename for filename in self.settings.view_sql_files]
             db.run_sql_files(sql_files)
         else:
-            logger.info("[PIPELINE STEP 6/7] View更新をスキップ")
+            logger.info("[PIPELINE STEP 7/8] View更新をスキップ")
 
         if export_powerquery_csv:
-            logger.info("[PIPELINE STEP 7/7] PowerQuery向けCSV出力")
+            logger.info("[PIPELINE STEP 8/8] PowerQuery向けCSV出力")
             output_csv = self.settings.dropbox_export_dir_path / self.settings.powerquery_export_filename
             db.export_query_to_csv(
                 f"SELECT * FROM {self.settings.powerquery_view_name}",
                 output_csv,
             )
         else:
-            logger.info("[PIPELINE STEP 7/7] PowerQuery向けCSV出力をスキップ")
+            logger.info("[PIPELINE STEP 8/8] PowerQuery向けCSV出力をスキップ")
 
         logger.info("ETL完了: run_id=%s", run_id)
 

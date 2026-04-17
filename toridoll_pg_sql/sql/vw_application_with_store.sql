@@ -1,3 +1,4 @@
+CREATE OR REPLACE VIEW vw_application_with_store AS
 SELECT
     ar."年月",
     ar."媒体（大分類）",
@@ -162,8 +163,8 @@ SELECT
     st."HP掲載営業時間備考欄",
     st."店舗ステータス",
     st."店舗ステータス_名称"
-FROM application_result ar
-LEFT JOIN store st ON ar."店舗コード" = st."CSM店舗コード"
+FROM mart.application_result_final ar
+LEFT JOIN dim.store st ON ar."店舗コード" = st."CSM店舗コード"
 WHERE
     ar."店舗コード" !~~* '%A%'::text
     AND ar."店舗コード" !~~* '%D%'::text

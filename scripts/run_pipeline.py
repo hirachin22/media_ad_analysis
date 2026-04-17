@@ -27,6 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip Dropbox ingestion step",
     )
     parser.add_argument(
+        "--skip-master-refresh",
+        action="store_true",
+        help="Skip master table refresh step",
+    )
+    parser.add_argument(
         "--skip-mart-refresh",
         action="store_true",
         help="Skip stg/mart refresh SQL step",
@@ -54,6 +59,7 @@ def main() -> None:
         source_csv=args.source_csv,
         skip_download=args.skip_download,
         skip_dropbox_ingest=args.skip_dropbox_ingest,
+        skip_master_refresh=args.skip_master_refresh,
         skip_mart_refresh=args.skip_mart_refresh,
         skip_view_refresh=args.skip_view_refresh,
         export_powerquery_csv=args.export_powerquery_csv,

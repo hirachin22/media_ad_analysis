@@ -49,6 +49,12 @@ class AppSettings:
     log_dir: str
     state_dir: str
     sql_dir: str
+    master_dir: str
+    master_findin_media_bucket_file: str
+    master_bi_media_bucket_file: str
+    master_media_classification_file: str
+    master_store_key_map_file: str
+    master_store_list_file: str
 
     selenium_base_url: str
     selenium_login_url: str
@@ -73,6 +79,7 @@ class AppSettings:
     mart_applicant_ad_cost_monthly_table: str
     dim_media_bucket_rule_table: str
     dim_store_key_map_table: str
+    store_master_table: str
     secure_applicant_pii_map_table: str
     dropbox_required_columns: list[str]
     mart_refresh_sql_files: list[str]
@@ -120,6 +127,30 @@ class AppSettings:
     def sql_dir_path(self) -> Path:
         return _resolve_path(self.sql_dir, "toridoll_pg_sql/sql")
 
+    @property
+    def master_dir_path(self) -> Path:
+        return _resolve_path(self.master_dir, "excel/transformation_masters")
+
+    @property
+    def master_findin_media_bucket_path(self) -> Path:
+        return self.master_dir_path / self.master_findin_media_bucket_file
+
+    @property
+    def master_bi_media_bucket_path(self) -> Path:
+        return self.master_dir_path / self.master_bi_media_bucket_file
+
+    @property
+    def master_media_classification_path(self) -> Path:
+        return self.master_dir_path / self.master_media_classification_file
+
+    @property
+    def master_store_key_map_path(self) -> Path:
+        return self.master_dir_path / self.master_store_key_map_file
+
+    @property
+    def master_store_list_path(self) -> Path:
+        return self.master_dir_path / self.master_store_list_file
+
     def get_site_credentials(self, site_name: str) -> tuple[str, str]:
         normalized = site_name.strip().lower()
         if normalized == "findin":
@@ -139,6 +170,7 @@ class AppSettings:
             self.dropbox_inbox_dir_path,
             self.dropbox_export_dir_path,
             self.dropbox_archive_dir_path,
+            self.master_dir_path,
             self.log_dir_path,
             self.state_dir_path,
         ]
@@ -161,6 +193,27 @@ class AppSettings:
             log_dir=os.getenv("LOG_DIR", "output/logs"),
             state_dir=os.getenv("STATE_DIR", "output/state"),
             sql_dir=os.getenv("SQL_DIR", "toridoll_pg_sql/sql"),
+            master_dir=os.getenv("MASTER_DIR", "excel/transformation_masters"),
+            master_findin_media_bucket_file=os.getenv(
+                "MASTER_FINDIN_MEDIA_BUCKET_FILE",
+                "Findin媒体くくり変換マスタ.xlsx",
+            ),
+            master_bi_media_bucket_file=os.getenv(
+                "MASTER_BI_MEDIA_BUCKET_FILE",
+                "BI媒体くくり変換マスタ.xlsx",
+            ),
+            master_media_classification_file=os.getenv(
+                "MASTER_MEDIA_CLASSIFICATION_FILE",
+                "媒体くくり変換_大分類_中分類マスタ.xlsx",
+            ),
+            master_store_key_map_file=os.getenv(
+                "MASTER_STORE_KEY_MAP_FILE",
+                "store_key_map.xlsx",
+            ),
+            master_store_list_file=os.getenv(
+                "MASTER_STORE_LIST_FILE",
+                "store_master.xlsx",
+            ),
             selenium_base_url=os.getenv("SELENIUM_BASE_URL", ""),
             selenium_login_url=os.getenv("SELENIUM_LOGIN_URL", ""),
             selenium_username=os.getenv("SELENIUM_USERNAME", ""),
@@ -204,13 +257,17 @@ class AppSettings:
                 "DIM_STORE_KEY_MAP_TABLE",
                 "dim.store_key_map",
             ),
+            store_master_table=os.getenv(
+                "STORE_MASTER_TABLE",
+                "dim.store",
+            ),
             secure_applicant_pii_map_table=os.getenv(
                 "SECURE_APPLICANT_PII_MAP_TABLE",
                 "secure.applicant_pii_map",
             ),
             dropbox_required_columns=_to_csv_list(
                 os.getenv("DROPBOX_REQUIRED_COLUMNS"),
-                ["申請番号", "取引先名", "掲載媒体名", "掲載日"],
+                ["申請番号", "CSM.店舗コード", "取引先名", "掲載媒体名", "掲載日"],
             ),
             mart_refresh_sql_files=_to_csv_list(
                 os.getenv("MART_REFRESH_SQL_FILES"),
@@ -218,7 +275,12 @@ class AppSettings:
             ),
             view_sql_files=_to_csv_list(
                 os.getenv("VIEW_SQL_FILES"),
-                ["vw_findin_cleaned.sql", "vw_application_with_store.sql"],
+                [
+                    "vw_findin_cleaned.sql",
+                    "vw_application_result.sql",
+                    "refresh_application_result_final_table.sql",
+                    "vw_application_with_store.sql",
+                ],
             ),
             powerquery_view_name=os.getenv("POWERQUERY_VIEW_NAME", "vw_application_with_store"),
             powerquery_export_filename=os.getenv(

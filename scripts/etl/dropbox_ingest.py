@@ -36,24 +36,34 @@ def _save_state(state_file: Path, state: dict) -> None:
     state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _merge_column_alias(df, logger: logging.Logger, source_col: str, canonical_col: str):
+    if source_col not in df.columns:
+        return df
+
+    if canonical_col not in df.columns:
+        logger.info("Dropbox列名補正: %s -> %s", source_col, canonical_col)
+        return df.rename(columns={source_col: canonical_col})
+
+    canonical = df[canonical_col].astype("string")
+    source = df[source_col].astype("string")
+    needs_fill = canonical.isna() | (canonical.str.strip() == "")
+    if needs_fill.any():
+        df.loc[needs_fill, canonical_col] = source[needs_fill]
+
+    logger.info("Dropbox列名統合: %s を %s に統合", source_col, canonical_col)
+    return df.drop(columns=[source_col])
+
+
 def _align_dropbox_column_names(df, logger: logging.Logger):
-    """Normalize ad-cost naming differences for media bucket fields."""
-    legacy_col = "媒体大くくり"
-    canonical_col = "媒体くくり"
+    """Normalize ad-cost naming differences for media/store code fields."""
+    alias_pairs = [
+        ("媒体大くくり", "媒体くくり"),
+        ("媒体くくり(店舗費用)", "媒体くくり"),
+        ("CSM店舗コード", "CSM.店舗コード"),
+    ]
 
-    if legacy_col in df.columns and canonical_col not in df.columns:
-        logger.info("Dropbox列名補正: %s -> %s", legacy_col, canonical_col)
-        return df.rename(columns={legacy_col: canonical_col})
-
-    if legacy_col in df.columns and canonical_col in df.columns:
-        canonical = df[canonical_col].astype("string")
-        legacy = df[legacy_col].astype("string")
-        needs_fill = canonical.isna() | (canonical.str.strip() == "")
-        if needs_fill.any():
-            df.loc[needs_fill, canonical_col] = legacy[needs_fill]
-        logger.info("Dropbox列名統合: %s を %s に統合", legacy_col, canonical_col)
-        return df.drop(columns=[legacy_col])
-
+    for source_col, canonical_col in alias_pairs:
+        df = _merge_column_alias(df, logger, source_col, canonical_col)
     return df
 
 
@@ -92,10 +102,13 @@ def ingest_dropbox_folder(
         df = _align_dropbox_column_names(df, logger)
         validate_required_columns(df, settings.dropbox_required_columns)
         df = add_metadata_columns(df, csv_file, run_id)
-        db.load_dataframe_to_table(
+        db.load_dataframe_with_composite_key_dedup(
             df,
             settings.dropbox_table,
+            key_columns=["申請番号", "CSM.店舗コード"],
             if_exists=settings.dropbox_table_if_exists,
+            align_to_existing_schema=True,
+            exclude_identity=True,
         )
 
         processed_hashes.add(file_hash)

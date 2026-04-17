@@ -249,8 +249,9 @@ WITH ad_cost_base AS (
                 THEN (REPLACE(REPLACE(TRIM(a."掲載日"), '/', '-'), 'T', ' '))::timestamp::date
             ELSE NULL
         END AS posted_date,
-        NULLIF(TRIM(COALESCE(a."CSM.店舗コード", '')), '') AS source_store_code,
-        COALESCE(NULLIF(TRIM(COALESCE(a."店舗名称", '')), ''), NULLIF(TRIM(COALESCE(a."店舗名", '')), '')) AS source_store_name,
+        NULLIF(TRIM(COALESCE(a."CSM.店舗コード", '')), '') AS source_store_code_raw,
+        COALESCE(NULLIF(TRIM(COALESCE(a."店舗名称", '')), ''), NULLIF(TRIM(COALESCE(a."店舗名", '')), '')) AS source_store_name_raw,
+        NULLIF(TRIM(COALESCE(a."削除ステータス", '')), '') AS deletion_status,
         NULLIF(TRIM(COALESCE(a."取引先名", '')), '') AS supplier_name,
         NULLIF(TRIM(COALESCE(a."掲載媒体名", '')), '') AS medium_name,
         NULLIF(TRIM(COALESCE(a."媒体くくり", '')), '') AS media_bucket_raw,
@@ -274,6 +275,33 @@ WITH ad_cost_base AS (
         a._ingested_at
     FROM raw.ad_cost_raw a
 ),
+ad_cost_filtered AS (
+    SELECT
+        b._id,
+        b.request_no,
+        b.posted_date,
+        CASE
+            WHEN b.source_store_code_raw = '111401' THEN '111402'
+            ELSE b.source_store_code_raw
+        END AS source_store_code,
+        CASE
+            WHEN b.source_store_code_raw = '111401' THEN '丸亀製麺東洋大学'
+            ELSE b.source_store_name_raw
+        END AS source_store_name,
+        b.supplier_name,
+        b.medium_name,
+        b.media_bucket_raw,
+        b.ad_cost_store,
+        b.ad_cost_discounted,
+        b.ad_cost_listed,
+        b._source_file,
+        b._run_id,
+        b._ingested_at
+    FROM ad_cost_base b
+    WHERE
+        COALESCE(b.source_store_name_raw, '') <> '合計'
+        AND COALESCE(b.deletion_status, '') NOT IN ('済', '')
+),
 ad_cost_with_rules AS (
     SELECT
         b.*,
@@ -282,7 +310,7 @@ ad_cost_with_rules AS (
         mr.media_bucket,
         sm.canonical_store_code,
         sm.canonical_store_name
-    FROM ad_cost_base b
+    FROM ad_cost_filtered b
     LEFT JOIN LATERAL (
         SELECT
             r.media_major,

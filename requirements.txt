@@ -62,6 +62,7 @@ nest-asyncio==1.6.0
 notebook==7.4.4
 notebook_shim==0.2.4
 numpy==2.2.6
+openpyxl==3.1.5
 overrides==7.7.0
 packaging==25.0
 pandas==2.3.0

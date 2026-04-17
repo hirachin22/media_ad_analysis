@@ -13,6 +13,7 @@ from scripts.etl.csv_transformer import clean_findin_csv
 from scripts.etl.db_loader import DatabasePipeline
 from scripts.etl.dropbox_ingest import ingest_dropbox_folder
 from scripts.etl.logging_utils import build_logger
+from scripts.etl.master_ingest import refresh_master_tables
 from scripts.etl.selenium_downloader import SeleniumDownloader
 from scripts.etl.settings import AppSettings
 
@@ -47,6 +48,7 @@ class ETLControlApp:
         self.source_csv_var = tk.StringVar()
         self.cleaned_csv_var = tk.StringVar()
         self.skip_dropbox_var = tk.BooleanVar(value=False)
+        self.skip_master_var = tk.BooleanVar(value=False)
         self.skip_view_var = tk.BooleanVar(value=False)
         self.export_powerquery_var = tk.BooleanVar(value=False)
 
@@ -94,6 +96,7 @@ class ETLControlApp:
         options_frame = ttk.Frame(input_frame)
         options_frame.grid(row=3, column=0, columnspan=6, sticky=W, padx=4, pady=(6, 2))
         ttk.Checkbutton(options_frame, text="Dropbox取込をスキップ（全体実行時）", variable=self.skip_dropbox_var).pack(side=LEFT, padx=(0, 10))
+        ttk.Checkbutton(options_frame, text="マスタ更新をスキップ（全体実行時）", variable=self.skip_master_var).pack(side=LEFT, padx=(0, 10))
         ttk.Checkbutton(options_frame, text="View更新をスキップ（全体実行時）", variable=self.skip_view_var).pack(side=LEFT, padx=(0, 10))
         ttk.Checkbutton(options_frame, text="PowerQuery CSVを出力（全体実行時）", variable=self.export_powerquery_var).pack(side=LEFT)
 
@@ -106,8 +109,9 @@ class ETLControlApp:
             ("3) 元CSVをクレンジング", self._action_clean_csv),
             ("4) 加工済みCSVをDB反映", self._action_load_cleaned),
             ("5) Dropboxフォルダ取込", self._action_ingest_dropbox),
-            ("6) Viewを更新", self._action_refresh_views),
-            ("7) PowerQuery CSVを出力", self._action_export_powerquery),
+            ("6) マスタテーブル更新（全量入替）", self._action_refresh_masters),
+            ("7) Viewを更新", self._action_refresh_views),
+            ("8) PowerQuery CSVを出力", self._action_export_powerquery),
             ("全工程を実行 / Run Full Pipeline", self._action_full_pipeline),
         ]
 
@@ -288,6 +292,14 @@ class ETLControlApp:
 
         self._run_async("Dropboxフォルダ取込", _task)
 
+    def _action_refresh_masters(self) -> None:
+        def _task(logger, _run_id: str) -> None:
+            db = DatabasePipeline(settings=self.settings, logger=logger)
+            db.ensure_schemas()
+            refresh_master_tables(self.settings, db, logger)
+
+        self._run_async("マスタテーブル更新", _task)
+
     def _action_refresh_views(self) -> None:
         def _task(logger, _run_id: str) -> None:
             db = DatabasePipeline(settings=self.settings, logger=logger)
@@ -350,6 +362,9 @@ class ETLControlApp:
 
             if not self.skip_dropbox_var.get():
                 ingest_dropbox_folder(self.settings, db, logger, run_id)
+
+            if not self.skip_master_var.get():
+                refresh_master_tables(self.settings, db, logger)
 
             if not self.skip_view_var.get():
                 sql_files = [self.settings.sql_dir_path / filename for filename in self.settings.view_sql_files]
