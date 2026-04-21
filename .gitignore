@@ -24,7 +24,7 @@ data/
 # Windows / Office temp files
 excel/~$*.xlsx
 
-# temp
+# tmp
 tmp*.sql
 tmp*.txt
 tmp*.csv
