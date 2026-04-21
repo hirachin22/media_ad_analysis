@@ -110,10 +110,17 @@ class SeleniumDownloader:
         locator = (self.resolve_by(by), selector)
         WebDriverWait(driver, timeout_seconds).until(EC.visibility_of_element_located(locator))
 
-    def wait_for_download(self, before_files: set[str], file_glob: str = "*.csv", timeout_seconds: int = 180) -> Path:
+    def wait_for_download(
+        self,
+        before_files: set[str],
+        file_glob: str = "*.csv",
+        timeout_seconds: int = 180,
+        download_dir: Path | None = None,
+    ) -> Path:
+        target_dir = download_dir or self.settings.download_dir_path
         deadline = time.time() + timeout_seconds
         while time.time() < deadline:
-            all_files = list(self.settings.download_dir_path.glob(file_glob))
+            all_files = list(target_dir.glob(file_glob))
             new_files = [
                 path
                 for path in all_files

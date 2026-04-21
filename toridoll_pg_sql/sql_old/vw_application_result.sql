@@ -12,6 +12,8 @@ WITH src AS (
         "年齢" AS age,
         COALESCE(NULLIF(TRIM("応募時年齢くくり"), ''), '不明') AS age_bucket,
         COALESCE(NULLIF(TRIM("職業"), ''), '不明') AS job_raw,
+        NULLIF(TRIM("職業_元"), '') AS job_origin_raw,
+        NULLIF(TRIM("現在の職業"), '') AS job_current_raw,
         COALESCE("応募数", 1) AS applicants,
         COALESCE("有効応募数", 0) AS effective_applicants,
         COALESCE("面接設定者数", 0) AS interview_set,
@@ -19,6 +21,37 @@ WITH src AS (
         COALESCE("合格者数", 0) AS passed,
         COALESCE("採用者数", 0) AS hired
     FROM vw_findin_cleaned
+),
+job_rule_applied AS (
+    SELECT
+        s.*,
+        COALESCE(mapped.job_bucket, s.job_raw, '不明') AS job_bucket
+    FROM src s
+    LEFT JOIN LATERAL (
+        SELECT r.job_bucket
+        FROM dim.findin_job_bucket_rule r
+        JOIN (
+            VALUES
+                ('現在の職業', s.job_current_raw, 1),
+                ('職業_元', s.job_origin_raw, 2),
+                ('職業', s.job_raw, 3)
+        ) AS candidate(match_field, match_value, source_priority)
+            ON candidate.match_field = r.match_field
+        WHERE candidate.match_value IS NOT NULL
+            AND r.is_active = TRUE
+            AND s.ym >= r.valid_from
+            AND (r.valid_to IS NULL OR s.ym <= r.valid_to)
+            AND (
+                (r.match_type = 'exact' AND candidate.match_value = r.match_value)
+                OR (r.match_type = 'prefix' AND candidate.match_value LIKE r.match_value || '%')
+                OR (r.match_type = 'contains' AND candidate.match_value LIKE '%' || r.match_value || '%')
+                OR (r.match_type = 'regex' AND candidate.match_value ~ r.match_value)
+            )
+        ORDER BY
+            candidate.source_priority,
+            r.priority
+        LIMIT 1
+    ) mapped ON TRUE
 ),
 normalized AS (
     SELECT
@@ -48,14 +81,14 @@ normalized AS (
             WHEN age <= 22 THEN '学生_18歳から22歳'
             ELSE '-'
         END AS student_bucket,
-        job_raw,
+        job_bucket,
         applicants,
         effective_applicants,
         interview_set,
         interviewed,
         passed,
         hired
-    FROM src
+    FROM job_rule_applied
 ),
 fi_agg AS (
     SELECT
@@ -122,17 +155,17 @@ fi_agg AS (
         SUM(CASE WHEN student_bucket = '高校生以下_17歳以下' THEN 1 ELSE 0 END)::integer AS "学生チェック_高校生以下_17歳以下",
         SUM(
             CASE
-                WHEN job_raw NOT IN ('フリーター', '不明', '主婦', '会社員', '外国人', '学生', '社員') THEN 1
+                WHEN job_bucket NOT IN ('フリーター', '不明', '主婦', '会社員', '外国人', '学生', '社員') THEN 1
                 ELSE 0
             END
         )::integer AS "職業_その他",
-        SUM(CASE WHEN job_raw = 'フリーター' THEN 1 ELSE 0 END)::integer AS "職業_フリーター",
-        SUM(CASE WHEN job_raw = '不明' THEN 1 ELSE 0 END)::integer AS "職業_不明",
-        SUM(CASE WHEN job_raw = '主婦' THEN 1 ELSE 0 END)::integer AS "職業_主婦",
-        SUM(CASE WHEN job_raw = '会社員' THEN 1 ELSE 0 END)::integer AS "職業_会社員",
-        SUM(CASE WHEN job_raw = '外国人' THEN 1 ELSE 0 END)::integer AS "職業_外国人",
-        SUM(CASE WHEN job_raw = '学生' THEN 1 ELSE 0 END)::integer AS "職業_学生",
-        SUM(CASE WHEN job_raw = '社員' THEN 1 ELSE 0 END)::integer AS "職業_社員"
+        SUM(CASE WHEN job_bucket = 'フリーター' THEN 1 ELSE 0 END)::integer AS "職業_フリーター",
+        SUM(CASE WHEN job_bucket = '不明' THEN 1 ELSE 0 END)::integer AS "職業_不明",
+        SUM(CASE WHEN job_bucket = '主婦' THEN 1 ELSE 0 END)::integer AS "職業_主婦",
+        SUM(CASE WHEN job_bucket = '会社員' THEN 1 ELSE 0 END)::integer AS "職業_会社員",
+        SUM(CASE WHEN job_bucket = '外国人' THEN 1 ELSE 0 END)::integer AS "職業_外国人",
+        SUM(CASE WHEN job_bucket = '学生' THEN 1 ELSE 0 END)::integer AS "職業_学生",
+        SUM(CASE WHEN job_bucket = '社員' THEN 1 ELSE 0 END)::integer AS "職業_社員"
     FROM normalized
     GROUP BY
         ym,

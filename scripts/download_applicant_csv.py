@@ -15,14 +15,14 @@ from scripts.etl.settings import AppSettings
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Download applicant CSV with Selenium and save to a specified file",
+        description="Download file with Selenium and save to a specified path",
     )
     parser.add_argument("--date-from", help="Download start date (YYYY-MM-DD, optional)")
     parser.add_argument("--date-to", help="Download end date (YYYY-MM-DD, optional)")
     parser.add_argument("--selenium-site", help="Site key in Selenium site implementation registry")
     parser.add_argument(
         "--output-csv",
-        help="Destination CSV file path (single downloaded file only)",
+        help="Destination file path (single downloaded file only)",
     )
     return parser
 

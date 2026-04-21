@@ -1,6 +1,6 @@
 # media_ad_analysis
 
-Selenium取得 -> CSVクレンジング -> PostgreSQL投入 -> View更新 -> PowerQuery連携を、
+Selenium取得 -> raw投入 -> 応募者PIIマスク更新 -> stg/mart更新 -> PowerQuery連携を、
 Windows常駐PCでも運用しやすい形で実行するためのプロジェクトです。
 
 ## 1. 実装した構成
@@ -41,24 +41,30 @@ pip install -r requirements.txt
 重要項目:
 
 - DB接続 (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`)
-- Selenium接続 (`SELENIUM_LOGIN_URL`)
+- Selenium接続
+	- findin向け: `SELENIUM_BASE_URL`, `SELENIUM_LOGIN_URL`
+	- jom向け: `SELENIUM_JOM_BASE_URL`, `SELENIUM_JOM_LOGIN_URL`（未設定時は `https://jom.src-japan.net` を使用）
 - Selenium認証情報（サイト別推奨）
 	- findin: `SELENIUM_FINDIN_USERNAME`, `SELENIUM_FINDIN_PASSWORD`
 	- jom: `SELENIUM_JOM_USERNAME`, `SELENIUM_JOM_PASSWORD`
 	- 共通fallback: `SELENIUM_USERNAME`, `SELENIUM_PASSWORD`
 - Seleniumサイト指定 (`SELENIUM_SITE_NAME`)
-- フォルダパス (`DOWNLOAD_DIR`, `DROPBOX_INBOX_DIR`, `DROPBOX_EXPORT_DIR`)
-- マスタ設定 (`MASTER_DIR`, `MASTER_FINDIN_MEDIA_BUCKET_FILE`, `MASTER_BI_MEDIA_BUCKET_FILE`, `MASTER_MEDIA_CLASSIFICATION_FILE`, `MASTER_STORE_KEY_MAP_FILE`, `MASTER_STORE_LIST_FILE`)
+- フォルダパス (`DOWNLOAD_DIR`, `RAW_APPLICANT_DIR`, `RAW_COST_DIR`, `DROPBOX_INBOX_DIR`, `DROPBOX_EXPORT_DIR`)
+- マスタ設定 (`MASTER_DIR`, `MASTER_FINDIN_MEDIA_BUCKET_FILE`, `MASTER_BI_MEDIA_BUCKET_FILE`, `MASTER_MEDIA_CLASSIFICATION_FILE`, `MASTER_FINDIN_JOB_BUCKET_FILE`, `MASTER_STORE_KEY_MAP_FILE`, `MASTER_STORE_LIST_FILE`)
 - 店舗マスタ投入先テーブル (`STORE_MASTER_TABLE`)
+- 応募者PIIマスク更新キー (`APPLICANT_MASK_HMAC_KEY`, `APPLICANT_MASK_ENC_KEY`)
+- 応募者PIIマスク鍵のCredential Manager Target (`APPLICANT_MASK_HMAC_CRED_TARGET`, `APPLICANT_MASK_ENC_CRED_TARGET`)
+	- `APPLICANT_MASK_*_KEY` が空の場合、Windows Credential Manager から自動取得します
 - stg/mart更新SQL (`MART_REFRESH_SQL_FILES`)
+- View更新SQL (`VIEW_SQL_FILES`) は既定で `vw_mart_applicant_ad_cost_with_store.sql` と `vw_mart_applicant_ad_cost_with_store_group_by.sql` を実行
 - `FINDIN_REQUIRED_COLUMNS` は raw元データの必須列のみ指定（媒体分類列はDB側で付与）
 - `DROPBOX_REQUIRED_COLUMNS` も raw元データの必須列のみ指定（媒体分類列は付与列として別管理）
 - 応募者raw取込では `応募者ID + 応募者NO` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
 - 掲載費用raw取込では `申請番号 + CSM.店舗コード` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
 - Dropbox取込では `媒体大くくり` を `媒体くくり` に自動統合（名称ゆれ対策）
 - 掲載費用の業務変換（`合計` 行除外、`削除ステータス` 除外、`111401 -> 111402` 補正）はDB側SQLで実施
-- 応募者の結合前加工（年月/年齢くくり/学生チェック/ステータス集計）は `application_result` ViewでDB側実施
-- 既存利用互換のため `application_result` Viewは維持し、最終データは `mart.application_result_final` テーブルへ反映
+- 応募者の最終集計は `raw.applicant_raw` / `raw.ad_cost_raw` から `refresh_bucketed_mart.sql` で作成
+- `public.findin` / `application_result`（および関連View）は本システムの実行フローでは使用しません
 
 ### 2-3. Seleniumサイト別実装
 
@@ -81,6 +87,10 @@ Selenium手順はJSONではなく、サイトごとにPythonファイルへ実�
 python scripts/run_pipeline.py --date-from 2026-04-01 --date-to 2026-04-14 --export-powerquery-csv
 ```
 
+`--date-from` / `--date-to` は `YYYY-MM-DD` に加えて `YYYY-MM`（年月）も指定できます。
+- findin: 年月指定時は 1か月を「前半/後半」に分割して取得
+- jom: 年月指定時は 1か月単位で順次取得
+
 応募者データのダウンロードだけ先に実行し、指定ファイルへ保存する場合:
 
 ```powershell
@@ -92,6 +102,21 @@ findinで期間を省略した場合は、旧運用互換として「直近3か�
 
 `--output-csv` は単一期間ダウンロード時のみ指定してください。
 
+JOM費用の「ダウンロード + DB投入」を自動実行する場合:
+
+```powershell
+python scripts/run_jom_cost_pipeline.py --date-from 2026-04-01 --date-to 2026-04-30
+```
+
+JOMを複数月（例: `2026-01` 〜 `2026-03`）で指定した場合は、1か月ごとに取得します。
+サイト制約により、月次取得の間に30分待機します。
+
+既存ファイルを使って投入のみ実行する場合:
+
+```powershell
+python scripts/run_jom_cost_pipeline.py --skip-download
+```
+
 特定サイトを指定する場合:
 
 ```powershell
@@ -101,7 +126,19 @@ python scripts/run_pipeline.py --selenium-site findin --date-from 2026-04-01 --d
 ### 3-2. ローカルCSVから実行（Seleniumスキップ）
 
 ```powershell
-python scripts/run_pipeline.py --source-csv data/raw/sample.csv --skip-dropbox-ingest
+python scripts/run_pipeline.py --source-csv data/raw/sample.csv
+```
+
+応募者CSVをフォルダ単位で一括投入する場合:
+
+```powershell
+python scripts/run_pipeline.py --source-folder data/raw_applicant --skip-download
+```
+
+掲載費用ファイル（CSV/Excel）をフォルダ単位で一括投入する場合:
+
+```powershell
+python scripts/run_jom_cost_pipeline.py --source-folder data/raw_cost --skip-download
 ```
 
 マスタ更新を一時的に止める場合:
@@ -128,6 +165,19 @@ scripts\refresh_master_tables.bat
 scripts\run_pipeline.bat --skip-download --export-powerquery-csv
 ```
 
+タスクスケジューラーでの自動実行は、以下の専用エントリを推奨します。
+
+```powershell
+scripts\run_scheduler.bat
+```
+
+`scripts\run_scheduler.bat` の実行内容:
+- 掲載費用データ（JOM）: 当月分を更新
+- 応募者データ（findin）: 当月を含む過去4か月分を更新
+- PowerQuery向けCSV: 自動出力まで実行（`--export-powerquery-csv` を含む）
+
+※ 最終集計（マスタ更新 / stg/mart / View更新）とPowerQuery向けCSV出力は、応募者側パイプライン実行時に反映されます。
+
 ### 3-4. GUI実行（部分再実行向け）
 
 ```powershell
@@ -142,27 +192,53 @@ scripts\run_gui.bat
 
 GUIでは以下をボタンで実行できます。
 
-- Seleniumダウンロードのみ
-- Raw取込のみ
-- CSVクレンジングのみ
-- クレンジング済みDB反映のみ
-- Dropbox取込のみ
-- マスタテーブル更新のみ（全量入替）
-- View更新のみ
-- PowerQuery CSV出力のみ
-- 全工程まとめて実行
+- 1) Seleniumで元データをダウンロード（応募者データ・掲載費用データ）
+- 2) 応募者データ元を選択してrawテーブルへ投入
+- 3) 掲載費用データ元を選択してrawテーブルへ投入
+- 4) 応募者rawのPIIマスク更新 + マスタ更新 + stg/mart集計SQL + View更新
+- 5) PowerQuery CSV出力のみ
+- M1-1) 媒体分類マスタをファイル指定して全入替（`dim.media_bucket_rule`）
+- M1-2) Findin媒体くくり変換マスタをファイル指定して全入替（`dim.media_bucket_rule`）
+- M1-3) BI媒体くくり変換マスタをファイル指定して全入替（`dim.media_bucket_rule`）
+- M1-4) Findin職業くくり変換マスタをファイル指定して全入替（`dim.findin_job_bucket_rule`）
+- M2) 店舗キー対応マスタをファイル指定して全入替（`dim.store_key_map`）
+- M3) 店舗一覧マスタをファイル指定して全入替（`dim.store`）
+- 全工程まとめて実行（応募者 + 任意の費用取込 + stg/mart + View）
+
+補足:
+- 実行条件は固定の「実行パラメータ」欄ではなく、各ボタン押下時の対話ダイアログで入力します。
+- 1) はダイアログで「応募者データ / 掲載費用データ」と「開始月 / 終了月（YYYY-MM）」を選択します。
+- 4) は rawテーブルを起点に処理するため、応募者は先に 2) を実行してください。
+- M1-1/M1-2/M1-3 は、選択した1ファイルだけ差し替え、残りの媒体マスタは既定ファイルを使って `dim.media_bucket_rule` を全入替します。
+- M1-4/M2/M3 はいずれも全入替（TRUNCATE + INSERT）で更新します。
 
 ## 4. パイプラインの処理順
 
 1. Seleniumで対象CSVを取得（またはローカルCSV指定）
 2. Rawテーブルへ取り込み
-3. CSVをステップごとにクレンジング
-4. クレンジング後テーブルへ反映
-5. Dropbox受領フォルダのCSVを取込
-6. マスタテーブルを全量更新（`dim.media_bucket_rule` / `dim.store_key_map` / `dim.store`）
-7. stg/mart更新SQLを実行（`MART_REFRESH_SQL_FILES`）
-8. View更新SQL / 最終データ反映SQLを実行（`VIEW_SQL_FILES`）
-9. 必要時、PowerQuery向けCSVをDropboxへ出力
+3. 応募者PIIマスク層を作成/更新（`create_applicant_masking_layer.sql` / `secure.refresh_applicant_pii_map`）
+4. （任意）`--with-dropbox-ingest` 指定時のみDropbox受領フォルダのCSVを取込
+5. マスタテーブルを全量更新（`dim.media_bucket_rule` / `dim.findin_job_bucket_rule` / `dim.store_key_map` / `dim.store`）
+6. stg/mart更新SQLを実行（`MART_REFRESH_SQL_FILES`）
+7. View更新SQLを実行（`VIEW_SQL_FILES`）
+8. 必要時、PowerQuery向けCSVをDropboxへ出力
+
+### 4-0. 媒体/職業マスタのシート変換仕様
+
+- 媒体分類マスタ（`MASTER_MEDIA_CLASSIFICATION_FILE`）
+	- `分類` シートを優先して読込（なければ先頭シート）
+	- `媒体くくり` / `大分類` / `中分類` を使用
+- Findin媒体くくり変換マスタ（`MASTER_FINDIN_MEDIA_BUCKET_FILE`）
+	- `メディア` / `メディア備考` / `メディア元名` の各シートを個別読込
+	- シートごとに `match_field` を固定してルール化
+- BI媒体くくり変換マスタ（`MASTER_BI_MEDIA_BUCKET_FILE`）
+	- `掲載媒体略名` シートを優先して読込（なければ先頭シート）
+	- `掲載媒体略名_検索キーワード`（または同義列）と `媒体くくり` を使用
+- Findin職業くくり変換マスタ（`MASTER_FINDIN_JOB_BUCKET_FILE`）
+	- `職業` / `職業_元` / `現在の職業` のシート名を優先して読込
+	- 上記シート名が無い場合、先頭2シートを `職業_元` / `現在の職業` として順序割当
+	- `検索キーワード`（または `変換前` / `key` / 各職業列）と `職業くくり`（または同義列）を使用
+	- 読み込んだルールは `dim.findin_job_bucket_rule` に全量反映（現行のraw起点フローでは未使用）
 
 ### 4-1. 店舗一覧マスタ（store）更新の仕様
 
@@ -177,20 +253,19 @@ GUIでは以下をボタンで実行できます。
 - 列構成:
 	- 店舗一覧Excelの実列
 	- 既定列セット（店舗関連の主要列）
-	- `vw_application_with_store.sql` の `st."..."` 参照列
+	- `vw_mart_applicant_ad_cost_with_store.sql` の `st."..."` 参照列
 	- 上記を結合した列集合で `dim.store` を更新
 - テーブル整備:
 	- `dim.store` が未作成なら自動作成
 	- 不足列は `ALTER TABLE ADD COLUMN` で自動追加
 	- `CSM店舗コード` にインデックスを作成（存在しない場合）
 
-### 4-2. 最終データテーブル（application_result互換維持）
+### 4-2. 最終データ（raw起点）
 
-- 互換View: `application_result`（既存利用先向け）
-- 最終データテーブル: `mart.application_result_final`
-- 反映SQL: `refresh_application_result_final_table.sql`
-- 更新方式: 全件入替（TRUNCATE + INSERT）
-- `vw_application_with_store` は `mart.application_result_final` を参照
+- 集計元テーブル: `raw.applicant_raw` / `raw.ad_cost_raw`
+- 中間/最終集計: `stg.applicant_bucketed` / `stg.ad_cost_bucketed` / `mart.applicant_ad_cost_monthly`
+- 出力View: `vw_mart_applicant_ad_cost_with_store`
+- 反映SQL: `refresh_bucketed_mart.sql` と `vw_mart_applicant_ad_cost_with_store.sql`
 
 ## 5. 生成される主な場所
 
@@ -218,9 +293,8 @@ GUIでは以下をボタンで実行できます。
 	- `MASTER_STORE_LIST_FILE` / `STORE_MASTER_TABLE` 設定を追加
 	- 列自動補完・不足列自動追加・インデックス作成を実装
 - 最終データを別テーブル化
-	- `application_result` は互換維持
-	- 最終データは `mart.application_result_final` へ反映
-	- `vw_application_with_store` の参照元を `mart.application_result_final` へ変更
+	- 最終集計は `mart.applicant_ad_cost_monthly` を利用
+	- PowerQuery出力は `vw_mart_applicant_ad_cost_with_store` と `vw_application_with_store_group_by` を参照
 
 ## 7. 応募者PIIマスク運用
 
@@ -230,6 +304,9 @@ GUIでは以下をボタンで実行できます。
 - 一般向けView(マスク): `stg.v_applicant_masked`
 - 応募者IDのみ残すView: `stg.v_applicant_with_applicant_id`
 - 復元View(要キー): `secure.v_applicant_restore`
+- キー取得優先順:
+	1. `.env` の `APPLICANT_MASK_HMAC_KEY` / `APPLICANT_MASK_ENC_KEY`
+	2. Windows Credential Manager (`APPLICANT_MASK_HMAC_CRED_TARGET` / `APPLICANT_MASK_ENC_CRED_TARGET`)
 
 初回/更新時に対応表を作る例:
 
@@ -269,7 +346,8 @@ $env:PGPASSWORD = '<DB_PASSWORD>'
 2. 初回データ取込（raw）を実施
 
 ```powershell
-python scripts/run_pipeline.py --skip-view-refresh --skip-dropbox-ingest
+python scripts/run_pipeline.py --source-folder data/raw_applicant --skip-download --skip-view-refresh
+python scripts/run_jom_cost_pipeline.py --source-folder data/raw_cost --skip-download
 ```
 
 3. Credential Manager から prd キーを取得して PIIマップ更新

@@ -52,6 +52,14 @@ SELECT
         ELSE TRIM(BOTH FROM "職業")
     END AS "職業",
     CASE
+        WHEN TRIM(BOTH FROM "職業_元") IS NULL OR TRIM(BOTH FROM "職業_元") = 'nan'::text OR TRIM(BOTH FROM "職業_元") = ''::text THEN '不明'::text
+        ELSE TRIM(BOTH FROM "職業_元")
+    END AS "職業_元",
+    CASE
+        WHEN TRIM(BOTH FROM "現在の職業") IS NULL OR TRIM(BOTH FROM "現在の職業") = 'nan'::text OR TRIM(BOTH FROM "現在の職業") = ''::text THEN '不明'::text
+        ELSE TRIM(BOTH FROM "現在の職業")
+    END AS "現在の職業",
+    CASE
         WHEN TRIM(BOTH FROM "国籍") IS NULL OR TRIM(BOTH FROM "国籍") = 'nan'::text OR TRIM(BOTH FROM "国籍") = ''::text THEN '不明'::text
         ELSE TRIM(BOTH FROM "国籍")
     END AS "国籍",

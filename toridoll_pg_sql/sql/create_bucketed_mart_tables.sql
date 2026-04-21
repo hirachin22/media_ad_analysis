@@ -26,6 +26,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_media_bucket_rule_nk
 CREATE INDEX IF NOT EXISTS ix_media_bucket_rule_active
     ON dim.media_bucket_rule (source_domain, is_active, priority);
 
+CREATE TABLE IF NOT EXISTS dim.findin_job_bucket_rule (
+    rule_id BIGSERIAL PRIMARY KEY,
+    match_field TEXT NOT NULL CHECK (match_field IN ('職業', '職業_元', '現在の職業')),
+    match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'prefix', 'contains', 'regex')),
+    match_value TEXT NOT NULL,
+    job_bucket TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 100,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    valid_from DATE NOT NULL DEFAULT DATE '2000-01-01',
+    valid_to DATE,
+    note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_findin_job_bucket_rule_nk
+    ON dim.findin_job_bucket_rule (match_field, match_type, match_value, valid_from);
+
+CREATE INDEX IF NOT EXISTS ix_findin_job_bucket_rule_active
+    ON dim.findin_job_bucket_rule (is_active, priority, match_field);
+
 CREATE TABLE IF NOT EXISTS dim.store_key_map (
     map_id BIGSERIAL PRIMARY KEY,
     source_domain TEXT NOT NULL CHECK (source_domain IN ('applicant', 'ad_cost')),

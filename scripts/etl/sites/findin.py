@@ -50,9 +50,9 @@ class FindinSiteDownloader:
     ) -> list[Path]:
         # 日付指定あり: 指定期間1本。日付指定なし: 直近3か月を前半/後半に分割して取得する。
         periods = self._build_periods(date_from=date_from, date_to=date_to)
-        self.settings.download_dir_path.mkdir(parents=True, exist_ok=True)
+        self.settings.raw_applicant_dir_path.mkdir(parents=True, exist_ok=True)
 
-        driver = downloader.build_driver(self.settings.download_dir_path)
+        driver = downloader.build_driver(self.settings.raw_applicant_dir_path)
         try:
             self._login(driver, downloader)
             downloaded_files: list[Path] = []
@@ -94,7 +94,7 @@ class FindinSiteDownloader:
     def _download_period(self, driver: WebDriver, downloader, period: FindinPeriod) -> Path:
         wait = WebDriverWait(driver, max(self.timeout_seconds, 30))
         # 新規ダウンロード分だけ判定するため、実行前のファイル一覧を保持する。
-        before_files = {p.name for p in self.settings.download_dir_path.glob("*.csv")}
+        before_files = {p.name for p in self.settings.raw_applicant_dir_path.glob("*.csv")}
 
         target_url = self._build_period_url(period.start_date, period.end_date)
         driver.get(target_url)
@@ -118,6 +118,7 @@ class FindinSiteDownloader:
             before_files,
             file_glob="*.csv",
             timeout_seconds=self._DOWNLOAD_WAIT_TIMEOUT_SECONDS,
+            download_dir=self.settings.raw_applicant_dir_path,
         )
 
     def _download_period_with_retry(self, driver: WebDriver, downloader, period: FindinPeriod) -> Path:
@@ -149,7 +150,28 @@ class FindinSiteDownloader:
         return "gateway timeout" in title or "gateway timeout" in page_source
 
     def _build_periods(self, date_from: str | None, date_to: str | None) -> list[FindinPeriod]:
+        if (date_from is None) != (date_to is None):
+            raise ValueError("findin download requires both --date-from and --date-to, or neither of them.")
+
         if date_from and date_to:
+            month_from = self._parse_year_month(date_from)
+            month_to = self._parse_year_month(date_to)
+            if month_from and month_to:
+                if month_from > month_to:
+                    raise ValueError(f"date_from must be <= date_to: {date_from} > {date_to}")
+                periods: list[FindinPeriod] = []
+                for month in self._month_range(month_from, month_to):
+                    for period_index, (start_date, end_date) in enumerate(self._get_half_month_periods(month)):
+                        label_suffix = "前半" if period_index == 0 else "後半"
+                        periods.append(
+                            FindinPeriod(
+                                label=f"{month.replace('-', '年')}月_{label_suffix}",
+                                start_date=start_date,
+                                end_date=end_date,
+                            )
+                        )
+                return periods
+
             return [FindinPeriod(label=f"{date_from}_to_{date_to}", start_date=date_from, end_date=date_to)]
 
         # 旧運用互換: 直近3か月を月前半/後半に分割して6期間を作る。
@@ -207,3 +229,28 @@ class FindinSiteDownloader:
             today = last_day_of_previous_month
             months.append(today.strftime("%Y-%m"))
         return months[::-1]
+
+    @staticmethod
+    def _parse_year_month(value: str) -> str | None:
+        normalized = value.strip()
+        for fmt in ("%Y-%m", "%Y/%m"):
+            try:
+                parsed = datetime.strptime(normalized, fmt)
+                return parsed.strftime("%Y-%m")
+            except ValueError:
+                continue
+        return None
+
+    @staticmethod
+    def _month_range(start_ym: str, end_ym: str) -> list[str]:
+        start = datetime.strptime(start_ym, "%Y-%m")
+        end = datetime.strptime(end_ym, "%Y-%m")
+        cursor = start
+        months: list[str] = []
+        while cursor <= end:
+            months.append(cursor.strftime("%Y-%m"))
+            if cursor.month == 12:
+                cursor = datetime(cursor.year + 1, 1, 1)
+            else:
+                cursor = datetime(cursor.year, cursor.month + 1, 1)
+        return months

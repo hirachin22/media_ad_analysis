@@ -31,68 +31,139 @@ CREATE OR REPLACE FUNCTION secure.refresh_applicant_pii_map(
     enc_key TEXT
 )
 RETURNS VOID
-LANGUAGE SQL
+LANGUAGE plpgsql
 AS $$
-INSERT INTO secure.applicant_pii_map (
-    applicant_row_id,
-    "氏名_hash",
-    "氏名かな_hash",
-    "電話番号_hash",
-    "メール_hash",
-    "住所_hash",
-    "応募者ID_hash",
-    "応募者NO_hash",
-    "氏名_enc",
-    "氏名かな_enc",
-    "電話番号_enc",
-    "メール_enc",
-    "住所_enc",
-    "応募者ID_enc",
-    "応募者NO_enc",
-    source_run_id,
-    updated_at
-)
-SELECT
-    a._id,
-    encode(hmac(lower(trim(coalesce(a."氏名", ''))), hmac_key, 'sha256'), 'hex'),
-    encode(hmac(lower(trim(coalesce(a."氏名かな", ''))), hmac_key, 'sha256'), 'hex'),
-    encode(hmac(regexp_replace(coalesce(a."電話番号", ''), '[^0-9]', '', 'g'), hmac_key, 'sha256'), 'hex'),
-    encode(hmac(lower(trim(coalesce(a."メール", ''))), hmac_key, 'sha256'), 'hex'),
-    encode(hmac(lower(trim(coalesce(a."住所", ''))), hmac_key, 'sha256'), 'hex'),
-    encode(hmac(trim(coalesce(a."応募者ID", '')), hmac_key, 'sha256'), 'hex'),
-    encode(hmac(trim(coalesce(a."応募者NO", '')), hmac_key, 'sha256'), 'hex'),
-    pgp_sym_encrypt(coalesce(a."氏名", ''), enc_key),
-    pgp_sym_encrypt(coalesce(a."氏名かな", ''), enc_key),
-    pgp_sym_encrypt(coalesce(a."電話番号", ''), enc_key),
-    pgp_sym_encrypt(coalesce(a."メール", ''), enc_key),
-    pgp_sym_encrypt(coalesce(a."住所", ''), enc_key),
-    pgp_sym_encrypt(coalesce(a."応募者ID", ''), enc_key),
-    pgp_sym_encrypt(coalesce(a."応募者NO", ''), enc_key),
-    a._run_id,
-    now()
-FROM raw.applicant_raw a
-ON CONFLICT (applicant_row_id) DO UPDATE
-SET
-    "氏名_hash" = EXCLUDED."氏名_hash",
-    "氏名かな_hash" = EXCLUDED."氏名かな_hash",
-    "電話番号_hash" = EXCLUDED."電話番号_hash",
-    "メール_hash" = EXCLUDED."メール_hash",
-    "住所_hash" = EXCLUDED."住所_hash",
-    "応募者ID_hash" = EXCLUDED."応募者ID_hash",
-    "応募者NO_hash" = EXCLUDED."応募者NO_hash",
-    "氏名_enc" = EXCLUDED."氏名_enc",
-    "氏名かな_enc" = EXCLUDED."氏名かな_enc",
-    "電話番号_enc" = EXCLUDED."電話番号_enc",
-    "メール_enc" = EXCLUDED."メール_enc",
-    "住所_enc" = EXCLUDED."住所_enc",
-    "応募者ID_enc" = EXCLUDED."応募者ID_enc",
-    "応募者NO_enc" = EXCLUDED."応募者NO_enc",
-    source_run_id = EXCLUDED.source_run_id,
-    updated_at = now();
+BEGIN
+    WITH candidate AS (
+        SELECT
+            a._id AS applicant_row_id,
+            coalesce(a."氏名", '') AS name_plain,
+            coalesce(a."氏名かな", '') AS name_kana_plain,
+            coalesce(a."電話番号", '') AS phone_plain,
+            coalesce(a."メール", '') AS email_plain,
+            coalesce(a."住所", '') AS address_plain,
+            coalesce(a."応募者ID", '') AS applicant_id_plain,
+            coalesce(a."応募者NO", '') AS applicant_no_plain,
+            a._run_id AS source_run_id
+        FROM raw.applicant_raw a
+        LEFT JOIN secure.applicant_pii_map m
+            ON m.applicant_row_id = a._id
+        WHERE
+            m.applicant_row_id IS NULL
+            OR m.source_run_id IS DISTINCT FROM a._run_id
+    ),
+    hashed AS (
+        SELECT
+            c.applicant_row_id,
+            encode(hmac(lower(trim(c.name_plain)), hmac_key, 'sha256'), 'hex') AS name_hash,
+            encode(hmac(lower(trim(c.name_kana_plain)), hmac_key, 'sha256'), 'hex') AS name_kana_hash,
+            encode(hmac(regexp_replace(c.phone_plain, '[^0-9]', '', 'g'), hmac_key, 'sha256'), 'hex') AS phone_hash,
+            encode(hmac(lower(trim(c.email_plain)), hmac_key, 'sha256'), 'hex') AS email_hash,
+            encode(hmac(lower(trim(c.address_plain)), hmac_key, 'sha256'), 'hex') AS address_hash,
+            encode(hmac(trim(c.applicant_id_plain), hmac_key, 'sha256'), 'hex') AS applicant_id_hash,
+            encode(hmac(trim(c.applicant_no_plain), hmac_key, 'sha256'), 'hex') AS applicant_no_hash,
+            c.name_plain,
+            c.name_kana_plain,
+            c.phone_plain,
+            c.email_plain,
+            c.address_plain,
+            c.applicant_id_plain,
+            c.applicant_no_plain,
+            c.source_run_id
+        FROM candidate c
+    ),
+    encryption_delta AS (
+        SELECT h.*
+        FROM hashed h
+        LEFT JOIN secure.applicant_pii_map m
+            ON m.applicant_row_id = h.applicant_row_id
+        WHERE
+            m.applicant_row_id IS NULL
+            OR m."氏名_hash" IS DISTINCT FROM h.name_hash
+            OR m."氏名かな_hash" IS DISTINCT FROM h.name_kana_hash
+            OR m."電話番号_hash" IS DISTINCT FROM h.phone_hash
+            OR m."メール_hash" IS DISTINCT FROM h.email_hash
+            OR m."住所_hash" IS DISTINCT FROM h.address_hash
+            OR m."応募者ID_hash" IS DISTINCT FROM h.applicant_id_hash
+            OR m."応募者NO_hash" IS DISTINCT FROM h.applicant_no_hash
+    ),
+    upserted AS (
+        INSERT INTO secure.applicant_pii_map (
+            applicant_row_id,
+            "氏名_hash",
+            "氏名かな_hash",
+            "電話番号_hash",
+            "メール_hash",
+            "住所_hash",
+            "応募者ID_hash",
+            "応募者NO_hash",
+            "氏名_enc",
+            "氏名かな_enc",
+            "電話番号_enc",
+            "メール_enc",
+            "住所_enc",
+            "応募者ID_enc",
+            "応募者NO_enc",
+            source_run_id,
+            updated_at
+        )
+        SELECT
+            d.applicant_row_id,
+            d.name_hash,
+            d.name_kana_hash,
+            d.phone_hash,
+            d.email_hash,
+            d.address_hash,
+            d.applicant_id_hash,
+            d.applicant_no_hash,
+            pgp_sym_encrypt(d.name_plain, enc_key),
+            pgp_sym_encrypt(d.name_kana_plain, enc_key),
+            pgp_sym_encrypt(d.phone_plain, enc_key),
+            pgp_sym_encrypt(d.email_plain, enc_key),
+            pgp_sym_encrypt(d.address_plain, enc_key),
+            pgp_sym_encrypt(d.applicant_id_plain, enc_key),
+            pgp_sym_encrypt(d.applicant_no_plain, enc_key),
+            d.source_run_id,
+            now()
+        FROM encryption_delta d
+        ON CONFLICT (applicant_row_id) DO UPDATE
+        SET
+            "氏名_hash" = EXCLUDED."氏名_hash",
+            "氏名かな_hash" = EXCLUDED."氏名かな_hash",
+            "電話番号_hash" = EXCLUDED."電話番号_hash",
+            "メール_hash" = EXCLUDED."メール_hash",
+            "住所_hash" = EXCLUDED."住所_hash",
+            "応募者ID_hash" = EXCLUDED."応募者ID_hash",
+            "応募者NO_hash" = EXCLUDED."応募者NO_hash",
+            "氏名_enc" = EXCLUDED."氏名_enc",
+            "氏名かな_enc" = EXCLUDED."氏名かな_enc",
+            "電話番号_enc" = EXCLUDED."電話番号_enc",
+            "メール_enc" = EXCLUDED."メール_enc",
+            "住所_enc" = EXCLUDED."住所_enc",
+            "応募者ID_enc" = EXCLUDED."応募者ID_enc",
+            "応募者NO_enc" = EXCLUDED."応募者NO_enc",
+            source_run_id = EXCLUDED.source_run_id,
+            updated_at = now()
+        RETURNING applicant_row_id
+    )
+    UPDATE secure.applicant_pii_map m
+    SET
+        source_run_id = h.source_run_id,
+        updated_at = now()
+    FROM hashed h
+    WHERE
+        m.applicant_row_id = h.applicant_row_id
+        AND NOT EXISTS (
+            SELECT 1
+            FROM upserted u
+            WHERE u.applicant_row_id = h.applicant_row_id
+        )
+        AND m.source_run_id IS DISTINCT FROM h.source_run_id;
+END;
 $$;
 
 COMMENT ON FUNCTION secure.refresh_applicant_pii_map(TEXT, TEXT) IS
-'Refresh secure hash/encrypted mapping from raw.applicant_raw. Keys must be supplied by caller.';
+'Refresh secure hash/encrypted mapping from raw.applicant_raw with delta updates. Keys must be supplied by caller.';
 
 CREATE OR REPLACE VIEW stg.v_applicant_masked AS
 SELECT

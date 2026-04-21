@@ -300,7 +300,7 @@ ad_cost_filtered AS (
     FROM ad_cost_base b
     WHERE
         COALESCE(b.source_store_name_raw, '') <> '合計'
-        AND COALESCE(b.deletion_status, '') NOT IN ('済', '')
+        AND COALESCE(b.deletion_status, '') <> '済'
 ),
 ad_cost_with_rules AS (
     SELECT

@@ -46,7 +46,7 @@
 
 4. 応募データ業務整形（DB）
 - View: vw_findin_cleaned
-- SQL: toridoll_pg_sql/sql/vw_findin_cleaned.sql
+- SQL: toridoll_pg_sql/sql_old/vw_findin_cleaned.sql
 
 ### 2.2 広告費データ（BI）
 
@@ -75,7 +75,7 @@
 ### 2.3 最終マージ（応募 x 広告費）
 
 - View: application_result
-- SQL: toridoll_pg_sql/sql/vw_application_result.sql
+- SQL: toridoll_pg_sql/sql_old/vw_application_result.sql
 - 役割: 既存参照の互換維持（従来利用先向け）
 - 結合キー:
   - 年月
@@ -89,14 +89,14 @@
 ### 2.4 最終データテーブル（応募 x 広告費）
 
 - Table: mart.application_result_final
-- SQL: toridoll_pg_sql/sql/refresh_application_result_final_table.sql
+- SQL: toridoll_pg_sql/sql_old/refresh_application_result_final_table.sql
 - 元データ: application_result
 - 更新方式: 全件入替（TRUNCATE + INSERT）
 
 ### 2.5 最終出力 View（店舗マスタ付与）
 
 - View: vw_application_with_store
-- SQL: toridoll_pg_sql/sql/vw_application_with_store.sql
+- SQL: toridoll_pg_sql/sql_old/vw_application_with_store.sql
 - 依存先:
   - mart.application_result_final
   - dim.store テーブル

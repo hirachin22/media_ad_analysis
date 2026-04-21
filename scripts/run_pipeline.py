@@ -16,15 +16,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--date-to", help="Selenium download end date (YYYY-MM-DD, optional)")
     parser.add_argument("--selenium-site", help="Site key in Selenium site implementation registry")
     parser.add_argument("--source-csv", help="Use local CSV instead of Selenium download")
+    parser.add_argument("--source-folder", help="CSVを一括投入するフォルダパス（配下を再帰検索）")
     parser.add_argument(
         "--skip-download",
         action="store_true",
         help="Skip Selenium download and use latest CSV in download folder",
     )
     parser.add_argument(
-        "--skip-dropbox-ingest",
+        "--with-dropbox-ingest",
         action="store_true",
-        help="Skip Dropbox ingestion step",
+        help="Enable Dropbox ingestion step (disabled by default)",
     )
     parser.add_argument(
         "--skip-master-refresh",
@@ -57,8 +58,9 @@ def main() -> None:
         date_to=args.date_to,
         selenium_site=args.selenium_site,
         source_csv=args.source_csv,
+        source_folder=args.source_folder,
         skip_download=args.skip_download,
-        skip_dropbox_ingest=args.skip_dropbox_ingest,
+        skip_dropbox_ingest=not args.with_dropbox_ingest,
         skip_master_refresh=args.skip_master_refresh,
         skip_mart_refresh=args.skip_mart_refresh,
         skip_view_refresh=args.skip_view_refresh,

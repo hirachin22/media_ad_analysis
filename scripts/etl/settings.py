@@ -42,6 +42,8 @@ class AppSettings:
     db_password: str
 
     download_dir: str
+    raw_applicant_dir: str
+    raw_cost_dir: str
     processed_dir: str
     dropbox_inbox_dir: str
     dropbox_export_dir: str
@@ -53,11 +55,14 @@ class AppSettings:
     master_findin_media_bucket_file: str
     master_bi_media_bucket_file: str
     master_media_classification_file: str
+    master_findin_job_bucket_file: str
     master_store_key_map_file: str
     master_store_list_file: str
 
     selenium_base_url: str
     selenium_login_url: str
+    selenium_jom_base_url: str
+    selenium_jom_login_url: str
     selenium_username: str
     selenium_password: str
     selenium_findin_username: str
@@ -70,7 +75,7 @@ class AppSettings:
     findin_raw_table: str
     findin_clean_table: str
     findin_clean_table_if_exists: str
-    dropbox_table: str
+    dropbox_table: str  # JOM広告費もこのテーブル（raw.ad_cost_raw）に投入する
     dropbox_table_if_exists: str
     stg_applicant_bucketed_table: str
     stg_ad_cost_bucketed_table: str
@@ -78,14 +83,23 @@ class AppSettings:
     mart_ad_cost_monthly_table: str
     mart_applicant_ad_cost_monthly_table: str
     dim_media_bucket_rule_table: str
+    dim_findin_job_bucket_rule_table: str
     dim_store_key_map_table: str
     store_master_table: str
     secure_applicant_pii_map_table: str
+    applicant_mask_hmac_key: str
+    applicant_mask_enc_key: str
+    applicant_mask_hmac_credential_target: str
+    applicant_mask_enc_credential_target: str
     dropbox_required_columns: list[str]
     mart_refresh_sql_files: list[str]
     view_sql_files: list[str]
     powerquery_view_name: str
     powerquery_export_filename: str
+    powerquery_group_by_view_name: str
+    powerquery_group_by_export_filename: str
+    powerquery_findin_cleaned_view_name: str
+    powerquery_findin_cleaned_export_filename: str
     findin_required_columns: list[str]
 
     @property
@@ -98,6 +112,14 @@ class AppSettings:
     @property
     def download_dir_path(self) -> Path:
         return _resolve_path(self.download_dir, "data/raw")
+
+    @property
+    def raw_applicant_dir_path(self) -> Path:
+        return _resolve_path(self.raw_applicant_dir, "data/raw_applicant")
+
+    @property
+    def raw_cost_dir_path(self) -> Path:
+        return _resolve_path(self.raw_cost_dir, "data/raw_cost")
 
     @property
     def processed_dir_path(self) -> Path:
@@ -144,6 +166,10 @@ class AppSettings:
         return self.master_dir_path / self.master_media_classification_file
 
     @property
+    def master_findin_job_bucket_path(self) -> Path:
+        return self.master_dir_path / self.master_findin_job_bucket_file
+
+    @property
     def master_store_key_map_path(self) -> Path:
         return self.master_dir_path / self.master_store_key_map_file
 
@@ -166,6 +192,8 @@ class AppSettings:
     def ensure_directories(self) -> None:
         directories = [
             self.download_dir_path,
+            self.raw_applicant_dir_path,
+            self.raw_cost_dir_path,
             self.processed_dir_path,
             self.dropbox_inbox_dir_path,
             self.dropbox_export_dir_path,
@@ -186,6 +214,8 @@ class AppSettings:
             db_user=os.getenv("DB_USER", "postgres"),
             db_password=os.getenv("DB_PASSWORD", ""),
             download_dir=os.getenv("DOWNLOAD_DIR", "data/raw"),
+            raw_applicant_dir=os.getenv("RAW_APPLICANT_DIR", "data/raw_applicant"),
+            raw_cost_dir=os.getenv("RAW_COST_DIR", "data/raw_cost"),
             processed_dir=os.getenv("PROCESSED_DIR", "data/processed"),
             dropbox_inbox_dir=os.getenv("DROPBOX_INBOX_DIR", "data/dropbox/inbox"),
             dropbox_export_dir=os.getenv("DROPBOX_EXPORT_DIR", "data/dropbox/export"),
@@ -206,6 +236,10 @@ class AppSettings:
                 "MASTER_MEDIA_CLASSIFICATION_FILE",
                 "媒体くくり変換_大分類_中分類マスタ.xlsx",
             ),
+            master_findin_job_bucket_file=os.getenv(
+                "MASTER_FINDIN_JOB_BUCKET_FILE",
+                "Findin職業くくり変換マスタ.xlsx",
+            ),
             master_store_key_map_file=os.getenv(
                 "MASTER_STORE_KEY_MAP_FILE",
                 "store_key_map.xlsx",
@@ -216,6 +250,8 @@ class AppSettings:
             ),
             selenium_base_url=os.getenv("SELENIUM_BASE_URL", ""),
             selenium_login_url=os.getenv("SELENIUM_LOGIN_URL", ""),
+            selenium_jom_base_url=os.getenv("SELENIUM_JOM_BASE_URL", ""),
+            selenium_jom_login_url=os.getenv("SELENIUM_JOM_LOGIN_URL", ""),
             selenium_username=os.getenv("SELENIUM_USERNAME", ""),
             selenium_password=os.getenv("SELENIUM_PASSWORD", ""),
             selenium_findin_username=os.getenv("SELENIUM_FINDIN_USERNAME", ""),
@@ -225,7 +261,7 @@ class AppSettings:
             selenium_headless=_to_bool(os.getenv("SELENIUM_HEADLESS"), default=True),
             selenium_site_name=os.getenv("SELENIUM_SITE_NAME", "findin"),
             findin_raw_table=os.getenv("FINDIN_RAW_TABLE", "raw.applicant_raw"),
-            findin_clean_table=os.getenv("FINDIN_CLEAN_TABLE", "public.findin"),
+            findin_clean_table=os.getenv("FINDIN_CLEAN_TABLE", "stg.findin_legacy"),
             findin_clean_table_if_exists=os.getenv("FINDIN_CLEAN_TABLE_IF_EXISTS", "replace"),
             dropbox_table=os.getenv("DROPBOX_TABLE", "raw.ad_cost_raw"),
             dropbox_table_if_exists=os.getenv("DROPBOX_TABLE_IF_EXISTS", "append"),
@@ -253,6 +289,10 @@ class AppSettings:
                 "DIM_MEDIA_BUCKET_RULE_TABLE",
                 "dim.media_bucket_rule",
             ),
+            dim_findin_job_bucket_rule_table=os.getenv(
+                "DIM_FINDIN_JOB_BUCKET_RULE_TABLE",
+                "dim.findin_job_bucket_rule",
+            ),
             dim_store_key_map_table=os.getenv(
                 "DIM_STORE_KEY_MAP_TABLE",
                 "dim.store_key_map",
@@ -265,6 +305,16 @@ class AppSettings:
                 "SECURE_APPLICANT_PII_MAP_TABLE",
                 "secure.applicant_pii_map",
             ),
+            applicant_mask_hmac_key=os.getenv("APPLICANT_MASK_HMAC_KEY", ""),
+            applicant_mask_enc_key=os.getenv("APPLICANT_MASK_ENC_KEY", ""),
+            applicant_mask_hmac_credential_target=os.getenv(
+                "APPLICANT_MASK_HMAC_CRED_TARGET",
+                "media_ad_analysis/prd/HMAC_KEY",
+            ),
+            applicant_mask_enc_credential_target=os.getenv(
+                "APPLICANT_MASK_ENC_CRED_TARGET",
+                "media_ad_analysis/prd/ENC_KEY",
+            ),
             dropbox_required_columns=_to_csv_list(
                 os.getenv("DROPBOX_REQUIRED_COLUMNS"),
                 ["申請番号", "CSM.店舗コード", "取引先名", "掲載媒体名", "掲載日"],
@@ -276,16 +326,31 @@ class AppSettings:
             view_sql_files=_to_csv_list(
                 os.getenv("VIEW_SQL_FILES"),
                 [
-                    "vw_findin_cleaned.sql",
-                    "vw_application_result.sql",
-                    "refresh_application_result_final_table.sql",
-                    "vw_application_with_store.sql",
+                    "vw_mart_applicant_ad_cost_with_store.sql",
+                    "vw_mart_applicant_ad_cost_with_store_group_by.sql",
+                    "vw_mart_findin_cleaned.sql",
                 ],
             ),
-            powerquery_view_name=os.getenv("POWERQUERY_VIEW_NAME", "vw_application_with_store"),
+            powerquery_view_name=os.getenv("POWERQUERY_VIEW_NAME", "vw_mart_applicant_ad_cost_with_store"),
             powerquery_export_filename=os.getenv(
                 "POWERQUERY_EXPORT_FILENAME",
-                "vw_application_with_store.csv",
+                "vw_mart_applicant_ad_cost_with_store.csv",
+            ),
+            powerquery_group_by_view_name=os.getenv(
+                "POWERQUERY_GROUP_BY_VIEW_NAME",
+                "vw_mart_applicant_ad_cost_with_store_group_by",
+            ),
+            powerquery_group_by_export_filename=os.getenv(
+                "POWERQUERY_GROUP_BY_EXPORT_FILENAME",
+                "vw_mart_applicant_ad_cost_with_store_group_by.csv",
+            ),
+            powerquery_findin_cleaned_view_name=os.getenv(
+                "POWERQUERY_FINDIN_CLEANED_VIEW_NAME",
+                "vw_mart_findin_cleaned",
+            ),
+            powerquery_findin_cleaned_export_filename=os.getenv(
+                "POWERQUERY_FINDIN_CLEANED_EXPORT_FILENAME",
+                "vw_mart_findin_cleaned.csv",
             ),
             findin_required_columns=_to_csv_list(
                 os.getenv("FINDIN_REQUIRED_COLUMNS"),
