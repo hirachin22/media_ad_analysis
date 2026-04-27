@@ -4,8 +4,6 @@ CREATE VIEW vw_mart_applicant_ad_cost_with_store AS
 WITH src AS (
 	SELECT
 		"年月"::date AS ym,
-		COALESCE(NULLIF(TRIM("媒体（大分類）"), ''), '不明') AS media_major,
-		COALESCE(NULLIF(TRIM("媒体（中分類）"), ''), '不明') AS media_middle,
 		COALESCE(NULLIF(TRIM("媒体くくり"), ''), '不明') AS media_bucket,
 		COALESCE(NULLIF(TRIM(regexp_replace(COALESCE("店舗コード", ''), '\\.0$', '')), ''), 'UNKNOWN') AS store_code,
 		COALESCE(NULLIF(TRIM("ステータス"), ''), '不明') AS status_raw,
@@ -27,7 +25,14 @@ WITH src AS (
 job_rule_applied AS (
 	SELECT
 		s.*,
-		COALESCE(mapped.job_bucket, s.job_raw, '不明') AS job_bucket
+		CASE
+			WHEN COALESCE(NULLIF(TRIM(s.nation_raw), ''), '') = '海外'
+				OR COALESCE(s.job_current_raw, '') LIKE '%留学生%'
+				OR COALESCE(s.job_origin_raw, '') LIKE '%留学生%'
+				OR COALESCE(s.job_raw, '') LIKE '%留学生%'
+				THEN '外国人'
+			ELSE COALESCE(mapped.job_bucket, s.job_raw, '不明')
+		END AS job_bucket
 	FROM src s
 	LEFT JOIN LATERAL (
 		SELECT r.job_bucket
@@ -36,7 +41,8 @@ job_rule_applied AS (
 			VALUES
 				('現在の職業', s.job_current_raw, 1),
 				('職業_元', s.job_origin_raw, 2),
-				('職業', s.job_raw, 3)
+				('職業', s.job_raw, 3),
+				('国籍', s.nation_raw, 4)
 		) AS candidate(match_field, match_value, source_priority)
 			ON candidate.match_field = r.match_field
 		WHERE candidate.match_value IS NOT NULL
@@ -58,8 +64,6 @@ job_rule_applied AS (
 normalized AS (
 	SELECT
 		ym,
-		media_major,
-		media_middle,
 		media_bucket,
 		store_code,
 		CASE
@@ -92,13 +96,32 @@ normalized AS (
 		hired
 	FROM job_rule_applied
 ),
+applicant_store_normalized AS (
+	SELECT
+		n.*,
+		COALESCE(mapped.canonical_store_code, n.store_code, 'UNKNOWN') AS unified_store_code
+	FROM normalized n
+	LEFT JOIN LATERAL (
+		SELECT NULLIF(TRIM(skm.canonical_store_code), '') AS canonical_store_code
+		FROM dim.store_key_map skm
+		WHERE
+			skm.source_domain = 'applicant'
+			AND skm.is_active
+			AND n.ym >= skm.valid_from
+			AND (skm.valid_to IS NULL OR n.ym <= skm.valid_to)
+			AND (
+				NULLIF(TRIM(skm.source_store_code), '') = n.store_code
+				OR NULLIF(TRIM(skm.source_store_name), '') = n.store_code
+			)
+		ORDER BY skm.valid_from DESC, skm.map_id DESC
+		LIMIT 1
+	) mapped ON TRUE
+),
 fi_agg AS (
 	SELECT
 		ym AS "年月",
-		media_major AS "媒体（大分類）",
-		media_middle AS "媒体（中分類）",
 		media_bucket AS "媒体くくり",
-		store_code AS "店舗コード",
+		unified_store_code AS "店舗コード",
 		SUM(applicants)::integer AS "応募数",
 		SUM(effective_applicants)::integer AS "有効応募数",
 		SUM(interview_set)::integer AS "面接設定数",
@@ -168,25 +191,33 @@ fi_agg AS (
 		SUM(CASE WHEN job_bucket = '外国人' THEN 1 ELSE 0 END)::integer AS "職業_外国人",
 		SUM(CASE WHEN job_bucket = '学生' THEN 1 ELSE 0 END)::integer AS "職業_学生",
 		SUM(CASE WHEN job_bucket = '社員' THEN 1 ELSE 0 END)::integer AS "職業_社員"
-	FROM normalized
+	FROM applicant_store_normalized
 	GROUP BY
 		ym,
-		media_major,
-		media_middle,
 		media_bucket,
-		store_code
+		unified_store_code
+),
+media_classification AS (
+	SELECT DISTINCT ON (mc.media_bucket)
+		mc.media_bucket,
+		COALESCE(NULLIF(mc.media_major, ''), '不明') AS media_major,
+		COALESCE(NULLIF(mc.media_middle, ''), '不明') AS media_middle
+	FROM dim.media_bucket_classification mc
+	WHERE
+		mc.is_active
+		AND CURRENT_DATE >= mc.valid_from
+		AND (mc.valid_to IS NULL OR CURRENT_DATE <= mc.valid_to)
+	ORDER BY mc.media_bucket, mc.priority, mc.classification_id
 ),
 bi_agg AS (
 	SELECT
-		ym::date AS "年月",
-		COALESCE(NULLIF(TRIM(media_major), ''), '不明') AS "媒体（大分類）",
-		COALESCE(NULLIF(TRIM(media_middle), ''), '不明') AS "媒体（中分類）",
-		COALESCE(NULLIF(TRIM(media_bucket), ''), '不明') AS "媒体くくり",
+		c.ym::date AS "年月",
+		COALESCE(NULLIF(TRIM(c.media_bucket), ''), '不明') AS "媒体くくり",
 		COALESCE(
 			NULLIF(
 				TRIM(
 					regexp_replace(
-						COALESCE(source_store_code, canonical_store_code, ''),
+						COALESCE(c.canonical_store_code, c.source_store_code, ''),
 						'\\.0$',
 						''
 					)
@@ -195,18 +226,16 @@ bi_agg AS (
 			),
 			'UNKNOWN'
 		) AS "店舗コード",
-		SUM(ad_cost)::numeric(14, 2) AS "求人費"
-	FROM stg.ad_cost_bucketed
+		SUM(c.ad_cost)::numeric(14, 2) AS "求人費"
+	FROM stg.ad_cost_bucketed c
 	GROUP BY
-		ym,
-		COALESCE(NULLIF(TRIM(media_major), ''), '不明'),
-		COALESCE(NULLIF(TRIM(media_middle), ''), '不明'),
-		COALESCE(NULLIF(TRIM(media_bucket), ''), '不明'),
+		c.ym,
+		COALESCE(NULLIF(TRIM(c.media_bucket), ''), '不明'),
 		COALESCE(
 			NULLIF(
 				TRIM(
 					regexp_replace(
-						COALESCE(source_store_code, canonical_store_code, ''),
+						COALESCE(c.canonical_store_code, c.source_store_code, ''),
 						'\\.0$',
 						''
 					)
@@ -219,9 +248,9 @@ bi_agg AS (
 ar AS (
 	SELECT
 		COALESCE(f."年月", b."年月") AS "年月",
-		COALESCE(f."媒体（大分類）", b."媒体（大分類）") AS "媒体（大分類）",
-		COALESCE(f."媒体（中分類）", b."媒体（中分類）") AS "媒体（中分類）",
 		COALESCE(f."媒体くくり", b."媒体くくり") AS "媒体くくり",
+		f."店舗コード" AS "応募側店舗コード",
+		b."店舗コード" AS "費用側店舗コード",
 		COALESCE(f."店舗コード", b."店舗コード") AS "店舗コード",
 		COALESCE(b."求人費", 0::numeric(14, 2)) AS "求人費",
 		COALESCE(f."応募数", 0)::integer AS "応募数",
@@ -291,16 +320,16 @@ ar AS (
 	FROM fi_agg f
 	FULL OUTER JOIN bi_agg b
 		ON f."年月" = b."年月"
-		AND f."媒体（大分類）" = b."媒体（大分類）"
-		AND f."媒体（中分類）" = b."媒体（中分類）"
 		AND f."媒体くくり" = b."媒体くくり"
 		AND f."店舗コード" = b."店舗コード"
 )
 SELECT
 	ar."年月",
-	ar."媒体（大分類）",
-	ar."媒体（中分類）",
+	COALESCE(NULLIF(TRIM(mc.media_major), ''), '不明') AS "媒体（大分類）",
+	COALESCE(NULLIF(TRIM(mc.media_middle), ''), '不明') AS "媒体（中分類）",
 	ar."媒体くくり",
+	ar."応募側店舗コード",
+	ar."費用側店舗コード",
 	ar."店舗コード",
 	ar."求人費",
 	ar."応募数",
@@ -367,100 +396,65 @@ SELECT
 	ar."職業_外国人",
 	ar."職業_学生",
 	ar."職業_社員",
-	st."CSM店舗コード",
 	st."店舗名称",
 	st."店舗カナ名称",
 	st."店舗略称名称",
-	st."都道府県コード",
 	st."都道府県コード_名称",
 	st."郵便番号",
 	st."住所1",
 	st."所在地1",
 	st."所在地2",
 	st."所在地3",
-	st."電話番号1",
-	st."EMAILアドレス",
 	st."席数",
 	st."プレオープン日",
 	st."開店日",
-	st."開店時刻",
 	st."閉店日",
-	st."閉店時刻",
-	st."ラストオーダー時間",
-	st."屋号コード",
 	st."屋号コード_名称",
 	st."屋号詳細",
 	st."屋号詳細_名称",
 	st."立地コード",
 	st."立地コード_名称",
 	st."出店年度",
-	st."年度内出店順番",
-	st."立地詳細コード",
 	st."立地詳細コード_名称",
 	st."駐車台数",
-	st."開店予定日",
-	st."事業部コード",
 	st."事業部コード_名称",
 	st."会社名",
-	st."事業部長従業員コード",
 	st."事業部長従業員コード_名称",
-	st."CMGR従業員コード",
 	st."CMGR従業員コード_名称",
-	st."MGR従業員コード",
 	st."MGR従業員コード_名称",
-	st."店長従業員コード",
 	st."店長従業員コード_名称",
-	st."社員1従業員コード",
-	st."社員1従業員コード_名称",
-	st."社員2従業員コード",
-	st."社員2従業員コード_名称",
-	st."時間帯責任者1従業員コード",
-	st."時間帯責任者1従業員コード_名称",
-	st."時間帯責任者2従業員コード",
-	st."時間帯責任者2従業員コード_名称",
-	st."定休日区分",
-	st."経理コード",
-	st."事業部長貸与携帯番号",
-	st."事業部長貸与携帯メルアド",
-	st."CMGR貸与携帯番号",
-	st."CMGR貸与携帯メールアドレス",
-	st."MGR貸与携帯番号",
-	st."MGR貸与携帯メールアドレス",
-	st."店長貸与携帯番号",
-	st."店長貸与携帯メールアドレス",
-	st."課コード",
 	st."課名",
 	st."課略名",
-	st."組織エリアコード",
 	st."組織エリア名",
 	st."組織エリア略名",
 	st."最寄駅1",
-	st."交通手段1",
-	st."交通手段1_名称",
-	st."分数1",
 	st."最寄駅2",
-	st."交通手段2",
-	st."交通手段2_名称",
-	st."分数2",
-	st."最寄駅3",
-	st."交通手段3",
-	st."交通手段3_名称",
-	st."分数3",
 	st."GoogleMap緯度",
 	st."GoogleMap経度",
-	st."支店名称",
 	st."出店中止日",
-	st."路線1",
-	st."路線2",
-	st."路線3",
-	st."デリバリー用FAX番号1",
 	st."HP掲載フラグ",
 	st."HP掲載フラグ_名称",
 	st."HP掲載情報備考欄",
 	st."HP掲載営業時間備考欄",
 	st."店舗ステータス",
-	st."店舗ステータス_名称"
+	st."店舗ステータス_名称",
+	st."屋号名",
+	st."屋号詳細名",
+	st."都道府県名",
+	st."営業部名",
+	st."営業部長氏名",
+	st."CMGR氏名",
+	st."MGR氏名",
+	st."店長氏名",
+	st."JMGR区分",
+	st."住所",
+	st."立地名",
+	st."立地詳細名",
+	st."緯度",
+	st."経度"
 FROM ar
+LEFT JOIN media_classification mc
+	ON mc.media_bucket = COALESCE(NULLIF(TRIM(ar."媒体くくり"), ''), '不明')
 LEFT JOIN dim.store st ON ar."店舗コード" = st."CSM店舗コード"
 WHERE
 	ar."店舗コード" !~~* '%A%'::text

@@ -1,5 +1,10 @@
 BEGIN;
 
+-- Performance: these INSERTs are bulk rebuilds. Skip synchronous fsync wait on
+-- commit for this transaction only (crash-safe: worst case last commit lost,
+-- but refresh is re-runnable from raw.*).
+SET LOCAL synchronous_commit = off;
+
 TRUNCATE TABLE mart.applicant_ad_cost_monthly;
 TRUNCATE TABLE mart.applicant_monthly;
 TRUNCATE TABLE mart.ad_cost_monthly;
@@ -47,6 +52,10 @@ WITH applicant_base AS (
         NULLIF(TRIM(COALESCE(a."メディア", '')), '') AS media_name,
         NULLIF(TRIM(COALESCE(a."メディア備考", '')), '') AS media_note,
         NULLIF(TRIM(COALESCE(a."メディア元名", '')), '') AS media_original_name,
+        NULLIF(TRIM(COALESCE(a."何を見て応募しましたか（〜230302）", '')), '') AS media_question_legacy,
+        NULLIF(TRIM(COALESCE(a."何を見て応募しましたか", '')), '') AS media_question,
+        NULLIF(TRIM(COALESCE(a."何を見て応募しましたか（特定ブランド）", '')), '') AS media_question_brand,
+        NULLIF(TRIM(COALESCE(a."店舗へ共有事項", '')), '') AS store_shared_note,
         NULLIF(TRIM(COALESCE(a."ステータス", '')), '') AS status,
         NULLIF(TRIM(COALESCE(a."重複", '')), '') AS duplicated_mark,
         a._source_file,
@@ -57,62 +66,158 @@ WITH applicant_base AS (
 applicant_with_rules AS (
     SELECT
         b.*,
-        mr.media_major,
-        mr.media_middle,
-        mr.media_bucket,
+        COALESCE(
+            mr_store_note.media_bucket,
+            mr_question.media_bucket,
+            mr_question_brand.media_bucket,
+            mr_question_legacy.media_bucket,
+            mr_media_original.media_bucket,
+            mr_media_note.media_bucket,
+            mr_media.media_bucket
+        ) AS media_bucket,
         sm.canonical_store_code,
         sm.canonical_store_name
     FROM applicant_base b
     LEFT JOIN LATERAL (
         SELECT
-            r.media_major,
-            r.media_middle,
-            r.media_bucket,
-            r.priority,
-            r.rule_id
+            r.media_bucket
         FROM dim.media_bucket_rule r
         WHERE
             r.is_active
             AND r.source_domain = 'applicant'
-            AND CURRENT_DATE >= r.valid_from
-            AND (r.valid_to IS NULL OR CURRENT_DATE <= r.valid_to)
-            AND (
-                (
-                    r.match_field = 'メディア元名'
-                    AND CASE r.match_type
-                        WHEN 'exact' THEN COALESCE(b.media_original_name, '') = r.match_value
-                        WHEN 'prefix' THEN COALESCE(b.media_original_name, '') LIKE r.match_value || '%'
-                        WHEN 'contains' THEN COALESCE(b.media_original_name, '') LIKE '%' || r.match_value || '%'
-                        WHEN 'regex' THEN COALESCE(b.media_original_name, '') ~ r.match_value
-                        ELSE FALSE
-                    END
-                )
-                OR
-                (
-                    r.match_field = 'メディア'
-                    AND CASE r.match_type
-                        WHEN 'exact' THEN COALESCE(b.media_name, '') = r.match_value
-                        WHEN 'prefix' THEN COALESCE(b.media_name, '') LIKE r.match_value || '%'
-                        WHEN 'contains' THEN COALESCE(b.media_name, '') LIKE '%' || r.match_value || '%'
-                        WHEN 'regex' THEN COALESCE(b.media_name, '') ~ r.match_value
-                        ELSE FALSE
-                    END
-                )
-                OR
-                (
-                    r.match_field = 'メディア備考'
-                    AND CASE r.match_type
-                        WHEN 'exact' THEN COALESCE(b.media_note, '') = r.match_value
-                        WHEN 'prefix' THEN COALESCE(b.media_note, '') LIKE r.match_value || '%'
-                        WHEN 'contains' THEN COALESCE(b.media_note, '') LIKE '%' || r.match_value || '%'
-                        WHEN 'regex' THEN COALESCE(b.media_note, '') ~ r.match_value
-                        ELSE FALSE
-                    END
-                )
-            )
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field = 'メディア'
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.media_name, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.media_name, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.media_name, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.media_name, '') ~ r.match_value
+                ELSE FALSE
+            END
         ORDER BY r.priority, r.rule_id
         LIMIT 1
-    ) mr ON TRUE
+    ) mr_media ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT
+            r.media_bucket
+        FROM dim.media_bucket_rule r
+        WHERE
+            r.is_active
+            AND r.source_domain = 'applicant'
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field = 'メディア備考'
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.media_note, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.media_note, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.media_note, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.media_note, '') ~ r.match_value
+                ELSE FALSE
+            END
+        ORDER BY r.priority, r.rule_id
+        LIMIT 1
+    ) mr_media_note ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT
+            r.media_bucket
+        FROM dim.media_bucket_rule r
+        WHERE
+            r.is_active
+            AND r.source_domain = 'applicant'
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field = 'メディア元名'
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.media_original_name, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.media_original_name, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.media_original_name, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.media_original_name, '') ~ r.match_value
+                ELSE FALSE
+            END
+        ORDER BY r.priority, r.rule_id
+        LIMIT 1
+    ) mr_media_original ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT
+            r.media_bucket
+        FROM dim.media_bucket_rule r
+        WHERE
+            r.is_active
+            AND r.source_domain = 'applicant'
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field IN ('何を見て応募しましたか（〜230302）', '何を見て応募しましたか（～230302）')
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.media_question_legacy, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.media_question_legacy, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.media_question_legacy, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.media_question_legacy, '') ~ r.match_value
+                ELSE FALSE
+            END
+        ORDER BY r.priority, r.rule_id
+        LIMIT 1
+    ) mr_question_legacy ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT
+            r.media_bucket
+        FROM dim.media_bucket_rule r
+        WHERE
+            r.is_active
+            AND r.source_domain = 'applicant'
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field = '何を見て応募しましたか（特定ブランド）'
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.media_question_brand, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.media_question_brand, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.media_question_brand, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.media_question_brand, '') ~ r.match_value
+                ELSE FALSE
+            END
+        ORDER BY r.priority, r.rule_id
+        LIMIT 1
+    ) mr_question_brand ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT
+            r.media_bucket
+        FROM dim.media_bucket_rule r
+        WHERE
+            r.is_active
+            AND r.source_domain = 'applicant'
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field = '何を見て応募しましたか'
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.media_question, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.media_question, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.media_question, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.media_question, '') ~ r.match_value
+                ELSE FALSE
+            END
+        ORDER BY r.priority, r.rule_id
+        LIMIT 1
+    ) mr_question ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT
+            r.media_bucket
+        FROM dim.media_bucket_rule r
+        WHERE
+            r.is_active
+            AND r.source_domain = 'applicant'
+            AND COALESCE(b.applied_at::date, CURRENT_DATE) >= r.valid_from
+            AND (r.valid_to IS NULL OR COALESCE(b.applied_at::date, CURRENT_DATE) <= r.valid_to)
+            AND r.match_field = '店舗へ共有事項'
+            AND CASE r.match_type
+                WHEN 'exact' THEN COALESCE(b.store_shared_note, '') = r.match_value
+                WHEN 'prefix' THEN COALESCE(b.store_shared_note, '') LIKE r.match_value || '%'
+                WHEN 'contains' THEN COALESCE(b.store_shared_note, '') LIKE '%' || r.match_value || '%'
+                WHEN 'regex' THEN COALESCE(b.store_shared_note, '') ~ r.match_value
+                ELSE FALSE
+            END
+        ORDER BY r.priority, r.rule_id
+        LIMIT 1
+    ) mr_store_note ON TRUE
     LEFT JOIN LATERAL (
         SELECT
             m.canonical_store_code,
@@ -145,8 +250,8 @@ SELECT
     wr.source_store_name,
     wr.canonical_store_code,
     wr.canonical_store_name,
-    COALESCE(NULLIF(wr.media_major, ''), 'unknown') AS media_major,
-    COALESCE(NULLIF(wr.media_middle, ''), 'unknown') AS media_middle,
+    'unknown' AS media_major,
+    'unknown' AS media_middle,
     COALESCE(NULLIF(wr.media_bucket, ''), wr.media_original_name, wr.media_name, 'unknown') AS media_bucket,
     wr.status,
     CASE WHEN wr.duplicated_mark = '○' THEN 1 ELSE 0 END AS is_duplicate,
@@ -249,7 +354,7 @@ WITH ad_cost_base AS (
                 THEN (REPLACE(REPLACE(TRIM(a."掲載日"), '/', '-'), 'T', ' '))::timestamp::date
             ELSE NULL
         END AS posted_date,
-        NULLIF(TRIM(COALESCE(a."CSM.店舗コード", '')), '') AS source_store_code_raw,
+        NULLIF(TRIM(regexp_replace(COALESCE(a."店舗コード", ''), '\\.0$', '')), '') AS source_store_code_raw,
         COALESCE(NULLIF(TRIM(COALESCE(a."店舗名称", '')), ''), NULLIF(TRIM(COALESCE(a."店舗名", '')), '')) AS source_store_name_raw,
         NULLIF(TRIM(COALESCE(a."削除ステータス", '')), '') AS deletion_status,
         NULLIF(TRIM(COALESCE(a."取引先名", '')), '') AS supplier_name,
@@ -280,14 +385,8 @@ ad_cost_filtered AS (
         b._id,
         b.request_no,
         b.posted_date,
-        CASE
-            WHEN b.source_store_code_raw = '111401' THEN '111402'
-            ELSE b.source_store_code_raw
-        END AS source_store_code,
-        CASE
-            WHEN b.source_store_code_raw = '111401' THEN '丸亀製麺東洋大学'
-            ELSE b.source_store_name_raw
-        END AS source_store_name,
+        b.source_store_code_raw AS source_store_code,
+        b.source_store_name_raw AS source_store_name,
         b.supplier_name,
         b.medium_name,
         b.media_bucket_raw,
@@ -305,16 +404,12 @@ ad_cost_filtered AS (
 ad_cost_with_rules AS (
     SELECT
         b.*,
-        mr.media_major,
-        mr.media_middle,
         mr.media_bucket,
-        sm.canonical_store_code,
-        sm.canonical_store_name
+        sm.canonical_store_code AS canonical_store_code,
+        sm.canonical_store_name AS canonical_store_name
     FROM ad_cost_filtered b
     LEFT JOIN LATERAL (
         SELECT
-            r.media_major,
-            r.media_middle,
             r.media_bucket,
             r.priority,
             r.rule_id
@@ -392,8 +487,8 @@ SELECT
     wr.source_store_name,
     wr.canonical_store_code,
     wr.canonical_store_name,
-    COALESCE(NULLIF(wr.media_major, ''), 'unknown') AS media_major,
-    COALESCE(NULLIF(wr.media_middle, ''), 'unknown') AS media_middle,
+    'unknown' AS media_major,
+    'unknown' AS media_middle,
     COALESCE(NULLIF(wr.media_bucket, ''), wr.media_bucket_raw, wr.medium_name, 'unknown') AS media_bucket,
     wr.supplier_name,
     wr.medium_name,
@@ -415,25 +510,52 @@ INSERT INTO mart.applicant_monthly (
     hires,
     refreshed_at
 )
+WITH media_classification AS (
+    SELECT DISTINCT ON (mc.media_bucket)
+        mc.media_bucket,
+        COALESCE(NULLIF(mc.media_major, ''), 'unknown') AS media_major,
+        COALESCE(NULLIF(mc.media_middle, ''), 'unknown') AS media_middle
+    FROM dim.media_bucket_classification mc
+    WHERE
+        mc.is_active
+        AND CURRENT_DATE >= mc.valid_from
+        AND (mc.valid_to IS NULL OR CURRENT_DATE <= mc.valid_to)
+    ORDER BY mc.media_bucket, mc.priority, mc.classification_id
+), applicant_normalized AS (
+    SELECT
+        a.ym,
+        COALESCE(NULLIF(a.canonical_store_code, ''), NULLIF(a.source_store_code, ''), 'UNKNOWN') AS canonical_store_code,
+        COALESCE(NULLIF(a.media_bucket, ''), 'unknown') AS media_bucket,
+        COALESCE(mc.media_major, 'unknown') AS media_major,
+        COALESCE(mc.media_middle, 'unknown') AS media_middle,
+        a.applicants_total,
+        a.applicants_effective,
+        a.interviews_set,
+        a.interviews_done,
+        a.hires
+    FROM stg.applicant_bucketed a
+    LEFT JOIN media_classification mc
+        ON mc.media_bucket = COALESCE(NULLIF(a.media_bucket, ''), 'unknown')
+)
 SELECT
-    a.ym,
-    COALESCE(NULLIF(a.canonical_store_code, ''), NULLIF(a.source_store_code, ''), 'UNKNOWN') AS canonical_store_code,
-    COALESCE(NULLIF(a.media_major, ''), 'unknown') AS media_major,
-    COALESCE(NULLIF(a.media_middle, ''), 'unknown') AS media_middle,
-    COALESCE(NULLIF(a.media_bucket, ''), 'unknown') AS media_bucket,
-    SUM(a.applicants_total)::integer AS applicants_total,
-    SUM(a.applicants_effective)::integer AS applicants_effective,
-    SUM(a.interviews_set)::integer AS interviews_set,
-    SUM(a.interviews_done)::integer AS interviews_done,
-    SUM(a.hires)::integer AS hires,
+    an.ym,
+    an.canonical_store_code,
+    an.media_major,
+    an.media_middle,
+    an.media_bucket,
+    SUM(an.applicants_total)::integer AS applicants_total,
+    SUM(an.applicants_effective)::integer AS applicants_effective,
+    SUM(an.interviews_set)::integer AS interviews_set,
+    SUM(an.interviews_done)::integer AS interviews_done,
+    SUM(an.hires)::integer AS hires,
     now() AS refreshed_at
-FROM stg.applicant_bucketed a
+FROM applicant_normalized an
 GROUP BY
-    a.ym,
-    COALESCE(NULLIF(a.canonical_store_code, ''), NULLIF(a.source_store_code, ''), 'UNKNOWN'),
-    COALESCE(NULLIF(a.media_major, ''), 'unknown'),
-    COALESCE(NULLIF(a.media_middle, ''), 'unknown'),
-    COALESCE(NULLIF(a.media_bucket, ''), 'unknown');
+    an.ym,
+    an.canonical_store_code,
+    an.media_major,
+    an.media_middle,
+    an.media_bucket;
 
 INSERT INTO mart.ad_cost_monthly (
     ym,
@@ -445,22 +567,45 @@ INSERT INTO mart.ad_cost_monthly (
     line_count,
     refreshed_at
 )
+WITH media_classification AS (
+    SELECT DISTINCT ON (mc.media_bucket)
+        mc.media_bucket,
+        COALESCE(NULLIF(mc.media_major, ''), 'unknown') AS media_major,
+        COALESCE(NULLIF(mc.media_middle, ''), 'unknown') AS media_middle
+    FROM dim.media_bucket_classification mc
+    WHERE
+        mc.is_active
+        AND CURRENT_DATE >= mc.valid_from
+        AND (mc.valid_to IS NULL OR CURRENT_DATE <= mc.valid_to)
+    ORDER BY mc.media_bucket, mc.priority, mc.classification_id
+), ad_cost_normalized AS (
+    SELECT
+        c.ym,
+        COALESCE(NULLIF(c.canonical_store_code, ''), NULLIF(c.source_store_code, ''), 'UNKNOWN') AS canonical_store_code,
+        COALESCE(NULLIF(c.media_bucket, ''), 'unknown') AS media_bucket,
+        COALESCE(mc.media_major, 'unknown') AS media_major,
+        COALESCE(mc.media_middle, 'unknown') AS media_middle,
+        c.ad_cost
+    FROM stg.ad_cost_bucketed c
+    LEFT JOIN media_classification mc
+        ON mc.media_bucket = COALESCE(NULLIF(c.media_bucket, ''), 'unknown')
+)
 SELECT
-    c.ym,
-    COALESCE(NULLIF(c.canonical_store_code, ''), NULLIF(c.source_store_code, ''), 'UNKNOWN') AS canonical_store_code,
-    COALESCE(NULLIF(c.media_major, ''), 'unknown') AS media_major,
-    COALESCE(NULLIF(c.media_middle, ''), 'unknown') AS media_middle,
-    COALESCE(NULLIF(c.media_bucket, ''), 'unknown') AS media_bucket,
-    SUM(c.ad_cost)::numeric(14, 2) AS ad_cost_total,
+    ac.ym,
+    ac.canonical_store_code,
+    ac.media_major,
+    ac.media_middle,
+    ac.media_bucket,
+    SUM(ac.ad_cost)::numeric(14, 2) AS ad_cost_total,
     COUNT(*)::integer AS line_count,
     now() AS refreshed_at
-FROM stg.ad_cost_bucketed c
+FROM ad_cost_normalized ac
 GROUP BY
-    c.ym,
-    COALESCE(NULLIF(c.canonical_store_code, ''), NULLIF(c.source_store_code, ''), 'UNKNOWN'),
-    COALESCE(NULLIF(c.media_major, ''), 'unknown'),
-    COALESCE(NULLIF(c.media_middle, ''), 'unknown'),
-    COALESCE(NULLIF(c.media_bucket, ''), 'unknown');
+    ac.ym,
+    ac.canonical_store_code,
+    ac.media_major,
+    ac.media_middle,
+    ac.media_bucket;
 
 INSERT INTO mart.applicant_ad_cost_monthly (
     ym,

@@ -59,7 +59,8 @@ def _align_dropbox_column_names(df, logger: logging.Logger):
     alias_pairs = [
         ("媒体大くくり", "媒体くくり"),
         ("媒体くくり(店舗費用)", "媒体くくり"),
-        ("CSM店舗コード", "CSM.店舗コード"),
+        ("CSM店舗コード", "店舗コード"),
+        ("CSM.店舗コード", "店舗コード"),
     ]
 
     for source_col, canonical_col in alias_pairs:
@@ -105,7 +106,7 @@ def ingest_dropbox_folder(
         db.load_dataframe_with_composite_key_dedup(
             df,
             settings.dropbox_table,
-            key_columns=["申請番号", "CSM.店舗コード"],
+            key_columns=["申請番号", "店舗コード"],
             if_exists=settings.dropbox_table_if_exists,
             align_to_existing_schema=True,
             exclude_identity=True,

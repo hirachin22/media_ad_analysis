@@ -22,9 +22,12 @@ data/
 /notebooks/
 
 # Windows / Office temp files
+excel/transformation_masters/
 excel/~$*.xlsx
+
 
 # tmp
 tmp*.sql
 tmp*.txt
 tmp*.csv
+tmp*.py

@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS raw.ad_cost_raw (
     "求人原稿申請者名" TEXT,
     "決裁日" TEXT,
     "備考" TEXT,
-    "CSM.店舗コード" TEXT,
+    "店舗コード" TEXT,
     "店舗名称" TEXT,
     "店舗別掲載料" TEXT,
     "CMGR社員番号" TEXT,

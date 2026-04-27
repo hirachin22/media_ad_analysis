@@ -1,0 +1,41 @@
+ match_field  | match_type |     match_value      |     media_bucket     | source_domain | priority 
+--------------+------------+----------------------+----------------------+---------------+----------
+ メディア元名 | contains   | Indeed（無料）       | Indeed（無料）       | applicant     |     1210
+ メディア元名 | contains   | Indeed（有料）       | IndeedPlus           | applicant     |     1211
+ メディア元名 | contains   | スタンバイ（無料）   | スタンバイ（無料）   | applicant     |     1215
+ メディア元名 | contains   | スタンバイ（有料）   | スタンバイ           | applicant     |     1216
+ メディア元名 | contains   | 求人ボックス（無料） | 求人ボックス（無料） | applicant     |     1212
+ メディア元名 | contains   | 求人ボックス（有料） | 求人ボックス         | applicant     |     1213
+(6 rows)
+
+ match_field | match_type | match_value  | media_bucket | source_domain | priority 
+-------------+------------+--------------+--------------+---------------+----------
+ メディア    | contains   | タウンワーク | タウンワーク | applicant     |     1046
+(1 row)
+
+ match_field  | match_type |   match_value    |   media_bucket   | source_domain | priority 
+--------------+------------+------------------+------------------+---------------+----------
+ 媒体くくり   | exact      | IndeedPlus       | IndeedPlus       | ad_cost       |     9009
+ 掲載媒体名   | contains   | IndeedPlus       | IndeedPlus       | ad_cost       |     2106
+ メディア     | contains   | IndeedPlus       | IndeedPlus       | applicant     |     1009
+ 媒体くくり   | exact      | アルバイトNEXT   | アルバイトNEXT   | ad_cost       |     9101
+ 媒体くくり   | exact      | ユメックス       | ユメックス       | ad_cost       |     9181
+ 掲載媒体名   | contains   | ユメックス       | ユメックス       | ad_cost       |     2280
+ 掲載媒体名   | contains   | ユメックスネット | ユメックスネット | ad_cost       |     2161
+ 媒体くくり   | exact      | ユメックスネット | ユメックスネット | ad_cost       |     9182
+ メディア     | contains   | ユメックスネット | ユメックスネット | applicant     |     1023
+ メディア元名 | contains   | ユメックスネット | ユメックスネット | applicant     |     1217
+ メディア     | contains   | 採用ホームページ | ジョブギア       | applicant     |     1025
+ 媒体くくり   | exact      | 自社HP           | 自社HP           | ad_cost       |     9258
+ 掲載媒体名   | contains   | 自社HP           | ジョブギア       | ad_cost       |     2321
+(13 rows)
+
+   media_bucket   |   media_major    |   media_middle   
+------------------+------------------+------------------
+ Findin           | 自社ホームページ | 自社ホームページ
+ Indeed（無料）   | 自社ホームページ | IndeedPlus
+ ジョブギア       | 自社ホームページ | 自社ホームページ
+ その他           | その他           | その他
+ ユメックスネット | WEB（一括掲載）  | ユメックスネット
+(5 rows)
+

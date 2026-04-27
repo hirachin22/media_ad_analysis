@@ -1,11 +1,20 @@
-DROP VIEW IF EXISTS vw_mart_findin_cleaned;
+DROP VIEW IF EXISTS vw_mart_findin_cleaned CASCADE;
 
 CREATE VIEW vw_mart_findin_cleaned AS
-WITH src AS (
+WITH media_classification AS (
+	SELECT DISTINCT ON (mc.media_bucket)
+		mc.media_bucket,
+		mc.media_major,
+		mc.media_middle
+	FROM dim.media_bucket_classification mc
+	WHERE
+		mc.is_active
+		AND CURRENT_DATE >= mc.valid_from
+		AND (mc.valid_to IS NULL OR CURRENT_DATE <= mc.valid_to)
+	ORDER BY mc.media_bucket, mc.priority, mc.classification_id
+), src AS (
 	SELECT
 		f."職業",
-		COALESCE(NULLIF(TRIM(ab.media_middle), ''), '不明') AS "媒体（中分類）",
-		COALESCE(NULLIF(TRIM(ab.media_major), ''), '不明') AS "媒体（大分類）",
 		COALESCE(NULLIF(TRIM(ab.media_bucket), ''), NULLIF(TRIM(f."メディア元名"), ''), '不明') AS "媒体くくり",
 		f."応募者ID",
 		f."店舗コード",
@@ -21,10 +30,38 @@ WITH src AS (
 		f."ステータス",
 		f."サブステータス",
 		f."重複",
-		f."面接開始日時",
-		f."面接終了日時",
-		f."面接設定日時",
-		f."ステータス更新日時",
+		CASE
+			WHEN NULLIF(TRIM(COALESCE(f."面接開始日時", '')), '') IS NULL THEN NULL
+			WHEN REPLACE(TRIM(f."面接開始日時"), '/', '-') ~ '^\d{4}-\d{1,2}-\d{1,2}$'
+				THEN (REPLACE(TRIM(f."面接開始日時"), '/', '-'))::date::timestamp
+			WHEN REPLACE(REPLACE(TRIM(f."面接開始日時"), '/', '-'), 'T', ' ') ~ '^\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?$'
+				THEN (REPLACE(REPLACE(TRIM(f."面接開始日時"), '/', '-'), 'T', ' '))::timestamp
+			ELSE NULL
+		END AS "面接開始日時",
+		CASE
+			WHEN NULLIF(TRIM(COALESCE(f."面接終了日時", '')), '') IS NULL THEN NULL
+			WHEN REPLACE(TRIM(f."面接終了日時"), '/', '-') ~ '^\d{4}-\d{1,2}-\d{1,2}$'
+				THEN (REPLACE(TRIM(f."面接終了日時"), '/', '-'))::date::timestamp
+			WHEN REPLACE(REPLACE(TRIM(f."面接終了日時"), '/', '-'), 'T', ' ') ~ '^\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?$'
+				THEN (REPLACE(REPLACE(TRIM(f."面接終了日時"), '/', '-'), 'T', ' '))::timestamp
+			ELSE NULL
+		END AS "面接終了日時",
+		CASE
+			WHEN NULLIF(TRIM(COALESCE(f."面接設定日時", '')), '') IS NULL THEN NULL
+			WHEN REPLACE(TRIM(f."面接設定日時"), '/', '-') ~ '^\d{4}-\d{1,2}-\d{1,2}$'
+				THEN (REPLACE(TRIM(f."面接設定日時"), '/', '-'))::date::timestamp
+			WHEN REPLACE(REPLACE(TRIM(f."面接設定日時"), '/', '-'), 'T', ' ') ~ '^\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?$'
+				THEN (REPLACE(REPLACE(TRIM(f."面接設定日時"), '/', '-'), 'T', ' '))::timestamp
+			ELSE NULL
+		END AS "面接設定日時",
+		CASE
+			WHEN NULLIF(TRIM(COALESCE(f."ステータス更新日時", '')), '') IS NULL THEN NULL
+			WHEN REPLACE(TRIM(f."ステータス更新日時"), '/', '-') ~ '^\d{4}-\d{1,2}-\d{1,2}$'
+				THEN (REPLACE(TRIM(f."ステータス更新日時"), '/', '-'))::date::timestamp
+			WHEN REPLACE(REPLACE(TRIM(f."ステータス更新日時"), '/', '-'), 'T', ' ') ~ '^\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?$'
+				THEN (REPLACE(REPLACE(TRIM(f."ステータス更新日時"), '/', '-'), 'T', ' '))::timestamp
+			ELSE NULL
+		END AS "ステータス更新日時",
 		f."メモ",
 		f."店舗へ共有事項",
 		f."チャットボット開封日時",
@@ -38,21 +75,15 @@ WITH src AS (
 			WHEN REPLACE(REPLACE(TRIM(f."応募日時"), '/', '-'), 'T', ' ') ~ '^\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(:\d{2})?$'
 				THEN (REPLACE(REPLACE(TRIM(f."応募日時"), '/', '-'), 'T', ' '))::timestamp
 			ELSE NULL
-		END AS applied_at,
-		regexp_replace(
-			COALESCE(NULLIF(TRIM(ab.media_bucket), ''), NULLIF(TRIM(f."メディア元名"), ''), ''),
-			'[[:space:]　]+'::text,
-			''::text,
-			'g'::text
-		) AS mk_norm
+		END AS applied_at
 	FROM raw.applicant_raw f
 	LEFT JOIN stg.applicant_bucketed ab ON ab.applicant_row_id = f._id
 )
 SELECT
-	"年月",
-	"媒体（大分類）",
-	"媒体（中分類）",
-	"媒体くくり",
+	t."年月",
+	COALESCE(NULLIF(TRIM(mc.media_major), ''), '不明') AS "媒体（大分類）",
+	COALESCE(NULLIF(TRIM(mc.media_middle), ''), '不明') AS "媒体（中分類）",
+	t."媒体くくり",
 	"メディア",
 	"メディア備考",
 	"メディア元名",
@@ -187,57 +218,7 @@ SELECT
 FROM (
 	SELECT
 		date_trunc('month'::text, s.applied_at)::date AS "年月",
-		CASE
-			WHEN s.mk_norm LIKE 'ユメックス%'::text THEN 'WEB（一括掲載）'::text
-			WHEN s.mk_norm = 'アルバイトNEXT'::text THEN 'その他'::text
-			WHEN s."メディア元名" = ANY (
-				ARRAY[
-					'スタンバイ（有料）'::text,
-					'スタンバイ（無料）'::text,
-					'求人ボックス（無料）'::text,
-					'求人ボックス（有料）'::text,
-					'Indeed（有料）'::text,
-					'Indeed（無料）'::text
-				]
-			) THEN '自社ホームページ'::text
-			WHEN s."媒体（中分類）" = 'Indeed Plus'::text OR s."媒体（中分類）" = '自社ホームページ'::text THEN '自社ホームページ'::text
-			WHEN s."メディア" = 'タウンワーク'::text THEN '自社ホームページ'::text
-			WHEN s."メディア元名" = '採用ホームページ'::text THEN '自社ホームページ'::text
-			ELSE s."媒体（大分類）"
-		END AS "媒体（大分類）",
-		CASE
-			WHEN s.mk_norm LIKE 'ユメックス%'::text THEN 'ユメックスネット'::text
-			WHEN s.mk_norm = 'アルバイトNEXT'::text THEN 'その他'::text
-			WHEN s."メディア元名" = '採用ホームページ'::text THEN '自社ホームページ'::text
-			WHEN s."メディア元名" = ANY (ARRAY['Indeed（有料）'::text, 'Indeed（無料）'::text]) THEN 'Indeed Plus'::text
-			WHEN s."メディア元名" = ANY (
-				ARRAY[
-					'スタンバイ（有料）'::text,
-					'スタンバイ（無料）'::text,
-					'求人ボックス（無料）'::text,
-					'求人ボックス（有料）'::text
-				]
-			) THEN '自社ホームページ'::text
-			WHEN s."メディア" = 'タウンワーク'::text THEN 'Indeed Plus'::text
-			ELSE s."媒体（中分類）"
-		END AS "媒体（中分類）",
-		CASE
-			WHEN s."メディア元名" = '採用ホームページ'::text THEN 'ジョブギア'::text
-			WHEN s."媒体くくり" = '自社HP'::text THEN 'ジョブギア'::text
-			WHEN s."メディア元名" = 'Indeed（有料）'::text THEN 'Indeed（有料）'::text
-			WHEN s."メディア元名" = 'Indeed（無料）'::text THEN 'Indeed（無料）'::text
-			WHEN s."媒体くくり" = 'IndeedPlus'::text THEN 'Indeed（有料）'::text
-			WHEN s."メディア" = 'タウンワーク'::text THEN 'Indeed（有料）'::text
-			WHEN s."メディア元名" = ANY (
-				ARRAY[
-					'スタンバイ（有料）'::text,
-					'スタンバイ（無料）'::text,
-					'求人ボックス（無料）'::text,
-					'求人ボックス（有料）'::text
-				]
-			) THEN 'Findin'::text
-			ELSE s."媒体くくり"
-		END AS "媒体くくり",
+		s."媒体くくり",
 		s."応募者ID",
 		s."店舗コード",
 		s."店舗",
@@ -274,7 +255,9 @@ FROM (
 		)::integer AS "年齢"
 	FROM src s
 ) t
+LEFT JOIN media_classification mc
+	ON mc.media_bucket = t."媒体くくり"
 WHERE
-	"店舗コード" !~~* '%A%'::text
-	AND "店舗コード" !~~* '%D%'::text
-	AND "店舗コード" !~~* '%H%'::text;
+	t."店舗コード" !~~* '%A%'::text
+	AND t."店舗コード" !~~* '%D%'::text
+	AND t."店舗コード" !~~* '%H%'::text;

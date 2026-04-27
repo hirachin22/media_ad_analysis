@@ -75,7 +75,7 @@ GUIでは以下を利用します。
   - CSV/Excelの自動判定読み込み
   - 列名正規化、文字列trim
   - メタ列付与
-  - 複合キー同期（`申請番号 + CSM.店舗コード`）
+  - 複合キー同期（`申請番号 + 店舗コード`）
 
 ### 5.3 mart作成時の自動処理（SQL）
 `toridoll_pg_sql/sql/refresh_bucketed_mart.sql` 実行時に自動で次を行います。

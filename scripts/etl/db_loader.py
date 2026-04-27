@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,7 +25,7 @@ def split_schema_table(table_name: str) -> tuple[str, str]:
 
 class DatabasePipeline:
     _APPLICANT_RAW_KEY_COLUMNS = ("応募者ID", "応募者NO")
-    _AD_COST_KEY_COLUMNS = ("申請番号", "CSM.店舗コード")
+    _AD_COST_KEY_COLUMNS = ("申請番号", "店舗コード")
 
     _RAW_COLUMN_ALIASES = {
         "応募者No": "応募者NO",
@@ -32,6 +33,18 @@ class DatabasePipeline:
         "勤務希望店舗": "勤務地希望店舗",
         "テレビCMが応募のきっかけとなりましたか？": "テレビCMが応募のきっかけ？",
         "何を見て応募しましたか（～230302）": "何を見て応募しましたか（〜230302）",
+    }
+
+    # 広告費（JOM原稿料金）ファイル取込時の列名別名
+    # 元Excelの列名 -> raw.ad_cost_raw のDB列名
+    # CSM店舗コード / CSM.店舗コード はいずれも 店舗コード（DB列名）へ統合する
+    _AD_COST_COLUMN_ALIASES = {
+        "CSM店舗コード": "店舗コード",
+        "CSM.店舗コード": "店舗コード",
+        "媒体大くくり": "媒体くくり",
+        "媒体くくり(店舗費用)": "媒体くくり",
+        "請求着更新日時": "請求末更新日",
+        "請求確更新日時": "請求確更新日",
     }
 
     def __init__(self, settings: AppSettings, logger: logging.Logger) -> None:
@@ -55,6 +68,7 @@ class DatabasePipeline:
             split_schema_table(self.settings.mart_ad_cost_monthly_table)[0],
             split_schema_table(self.settings.mart_applicant_ad_cost_monthly_table)[0],
             split_schema_table(self.settings.dim_media_bucket_rule_table)[0],
+            split_schema_table(self.settings.dim_media_bucket_classification_table)[0],
             split_schema_table(self.settings.dim_findin_job_bucket_rule_table)[0],
             split_schema_table(self.settings.dim_store_key_map_table)[0],
             split_schema_table(self.settings.store_master_table)[0],
@@ -162,6 +176,7 @@ class DatabasePipeline:
         raw_df = self._read_tabular_file(source_file)
         raw_df = normalize_column_names(raw_df)
         raw_df = trim_string_columns(raw_df)
+        raw_df = self._apply_ad_cost_column_aliases(raw_df)
         raw_df = add_metadata_columns(raw_df, source_file, run_id)
 
         missing_keys = [column for column in self._AD_COST_KEY_COLUMNS if column not in raw_df.columns]
@@ -189,6 +204,26 @@ class DatabasePipeline:
         if suffix in {".xlsx", ".xlsm", ".xls"}:
             return pd.read_excel(source_file)
         return read_csv_with_fallback(source_file)
+
+    def _apply_ad_cost_column_aliases(self, df: pd.DataFrame) -> pd.DataFrame:
+        """広告費ファイルの列名ゆれを raw.ad_cost_raw のDB列名に揃える。
+
+        - 既にcanonical列が存在する場合は欠損のみ別名列で補完し、別名列はドロップする
+        - canonical列が存在しない場合は単純にリネーム
+        """
+        working = df
+        for source_col, canonical_col in self._AD_COST_COLUMN_ALIASES.items():
+            if source_col not in working.columns:
+                continue
+            if canonical_col in working.columns:
+                needs_fill = working[canonical_col].isna() | (working[canonical_col].astype(str).str.strip() == "")
+                if needs_fill.any():
+                    working.loc[needs_fill, canonical_col] = working.loc[needs_fill, source_col]
+                working = working.drop(columns=[source_col])
+            else:
+                working = working.rename(columns={source_col: canonical_col})
+            self.logger.info("広告費列名統合: %s を %s に統合", source_col, canonical_col)
+        return working
 
     def load_dataframe_with_composite_key_dedup(
         self,
@@ -479,6 +514,7 @@ class DatabasePipeline:
         return f'"{escaped}"'
 
     def run_sql_files(self, sql_files: list[Path]) -> None:
+        total_start = time.perf_counter()
         with self.engine.begin() as conn:
             for sql_file in sql_files:
                 if not sql_file.exists():
@@ -487,8 +523,12 @@ class DatabasePipeline:
                 sql = sql_file.read_text(encoding="utf-8")
                 # text()経由で実行し、LIKE '%...%' を含むSQLでも
                 # psycopg2のpyformat解釈に巻き込まれないようにする。
+                file_start = time.perf_counter()
                 conn.execute(text(sql))
-                self.logger.info("SQL実行完了: %s", sql_file.name)
+                elapsed = time.perf_counter() - file_start
+                self.logger.info("SQL実行完了: %s (%.2f秒)", sql_file.name, elapsed)
+        total_elapsed = time.perf_counter() - total_start
+        self.logger.info("SQLファイル群の実行合計時間: %.2f秒", total_elapsed)
 
     def ensure_applicant_masking_layer(self) -> None:
         check_sql = "SELECT to_regprocedure('secure.refresh_applicant_pii_map(text,text)')"
@@ -514,12 +554,14 @@ class DatabasePipeline:
             )
 
         self.logger.info("応募者PIIマップを更新: %s", self.settings.secure_applicant_pii_map_table)
+        start = time.perf_counter()
         with self.engine.begin() as conn:
             conn.execute(
                 text("SELECT secure.refresh_applicant_pii_map(:hmac_key, :enc_key)"),
                 {"hmac_key": hmac_key, "enc_key": enc_key},
             )
-        self.logger.info("応募者PIIマップ更新完了")
+        elapsed = time.perf_counter() - start
+        self.logger.info("応募者PIIマップ更新完了 (%.2f秒)", elapsed)
 
     def _resolve_applicant_mask_keys(self) -> tuple[str, str]:
         hmac_key = self.settings.applicant_mask_hmac_key.strip()

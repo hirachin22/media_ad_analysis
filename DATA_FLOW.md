@@ -54,12 +54,13 @@
 - フォルダ: DROPBOX_INBOX_DIR
 - 実装: scripts/etl/dropbox_ingest.py
 - 取込先テーブル: raw.ad_cost_raw
-- キー同期: 申請番号 + CSM.店舗コード（同一キーはDBを書換、ファイル側のみは追記、DB側のみは削除）
+- キー同期: 申請番号 + 店舗コード（同一キーはDBを書換、ファイル側のみは追記、DB側のみは削除）
 
 2. 取り込み時のカラム正規化
 - 媒体大くくり -> 媒体くくり
 - 媒体くくり(店舗費用) -> 媒体くくり
-- CSM店舗コード -> CSM.店舗コード
+- CSM店舗コード -> 店舗コード
+- CSM.店舗コード -> 店舗コード
 
 3. stg/mart 変換（DB）
 - SQL: toridoll_pg_sql/sql/refresh_bucketed_mart.sql
@@ -118,6 +119,7 @@
 ### 4.1 DB 内のルールテーブル
 
 - dim.media_bucket_rule
+- dim.media_bucket_classification
 - dim.store_key_map
 - dim.store
 
@@ -140,6 +142,7 @@
 - 更新方式: 全量入替（TRUNCATE + INSERT）
 - 対象テーブル:
   - dim.media_bucket_rule
+  - dim.media_bucket_classification
   - dim.store_key_map
   - dim.store
 - 取込元（既定）:
@@ -203,6 +206,7 @@
   - vw_application_with_store
 - マスタ更新結果確認:
   - dim.media_bucket_rule
+  - dim.media_bucket_classification
   - dim.store_key_map
   - dim.store
   - dim.store の `CSM店舗コード` の重複有無
@@ -221,7 +225,7 @@
   - キー: `応募者ID + 応募者NO`
   - 同一キー: 更新、ファイル側のみ: 追記、DB側のみ: 削除
 - 広告費Rawの取込をキー同期へ変更
-  - キー: `申請番号 + CSM.店舗コード`
+  - キー: `申請番号 + 店舗コード`
   - 同一キー: 更新、ファイル側のみ: 追記、DB側のみ: 削除
 - 店舗一覧マスタ（dim.store）取込を追加
   - `MASTER_STORE_LIST_FILE` / `STORE_MASTER_TABLE` 設定を追加

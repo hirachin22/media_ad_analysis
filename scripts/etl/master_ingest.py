@@ -16,6 +16,10 @@ _FINDIN_SHEET_TO_MATCH_FIELD = {
     "メディア": "メディア",
     "メディア備考": "メディア備考",
     "メディア元名": "メディア元名",
+    "何を見て応募しましたか（～230302）": "何を見て応募しましたか（〜230302）",
+    "何を見て応募しましたか": "何を見て応募しましたか",
+    "何を見て応募しましたか（特定ブランド）": "何を見て応募しましたか（特定ブランド）",
+    "店舗へ共有事項": "店舗へ共有事項",
 }
 
 _FINDIN_JOB_SHEET_TO_MATCH_FIELD = {
@@ -23,10 +27,13 @@ _FINDIN_JOB_SHEET_TO_MATCH_FIELD = {
     "職業くくり": "職業",
     "職業_元": "職業_元",
     "現在の職業": "現在の職業",
+    "国籍": "国籍",
 }
 
 _BI_PRIMARY_SHEET = "掲載媒体略名"
 _DEFAULT_VALID_FROM = date(2000, 1, 1)
+_SHIFTWORKS_KEYWORD = "シフトワークス"
+_SHIFTWORKS_BUCKET = "シフトワークス(本社一括)"
 _STORE_VIEW_SQL_FILE = "vw_mart_applicant_ad_cost_with_store.sql"
 _STORE_SOURCE_FIELDS = [
     "CSM店舗コード",
@@ -182,10 +189,20 @@ def replace_media_bucket_rule_table_from_files(
         media_classification_path=media_classification_path,
         logger=logger,
     )
+    classification_rows = build_media_bucket_classification_rows_from_file(
+        path=media_classification_path,
+        logger=logger,
+    )
+
     if media_rows.empty:
         raise ValueError("No media bucket master rows generated. Check master Excel files.")
+    if classification_rows.empty:
+        raise ValueError("No media classification rows generated. Check media classification master file.")
 
+    _ensure_media_bucket_rule_table(db, settings.dim_media_bucket_rule_table, logger)
+    _ensure_media_bucket_classification_table(db, settings.dim_media_bucket_classification_table, logger)
     db.replace_table_contents(media_rows, settings.dim_media_bucket_rule_table)
+    db.replace_table_contents(classification_rows, settings.dim_media_bucket_classification_table)
 
 
 def replace_findin_job_bucket_rule_table_from_file(
@@ -248,6 +265,54 @@ def build_media_bucket_rule_rows(settings: AppSettings, logger: logging.Logger) 
     )
 
 
+def build_media_bucket_classification_rows(
+    settings: AppSettings,
+    logger: logging.Logger,
+) -> pd.DataFrame:
+    return build_media_bucket_classification_rows_from_file(
+        path=settings.master_media_classification_path,
+        logger=logger,
+    )
+
+
+def build_media_bucket_classification_rows_from_file(
+    path: Path,
+    logger: logging.Logger,
+) -> pd.DataFrame:
+    hierarchy = _load_media_hierarchy(path, logger)
+
+    rows: list[dict] = []
+    priority = 1000
+    for media_bucket, (media_major, media_middle) in sorted(hierarchy.items()):
+        rows.append(
+            {
+                "media_bucket": media_bucket,
+                "media_major": media_major,
+                "media_middle": media_middle,
+                "priority": priority,
+                "is_active": True,
+                "valid_from": _DEFAULT_VALID_FROM,
+                "valid_to": None,
+                "note": f"{path.name}:分類",
+            }
+        )
+        priority += 1
+
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return _empty_media_classification_df()
+
+    dedupe_cols = ["media_bucket", "valid_from"]
+    out = out.drop_duplicates(subset=dedupe_cols, keep="first")
+    out = out.sort_values(["priority", "media_bucket"]).reset_index(drop=True)
+
+    expected = _empty_media_classification_df().columns.tolist()
+    for col in expected:
+        if col not in out.columns:
+            out[col] = None
+    return out[expected]
+
+
 def build_findin_job_bucket_rule_rows(
     settings: AppSettings,
     logger: logging.Logger,
@@ -290,11 +355,11 @@ def build_media_bucket_rule_rows_from_files(
     hierarchy = _load_media_hierarchy(media_classification_path, logger)
     rows: list[dict] = []
 
-    rows.extend(_load_findin_media_rules(findin_media_bucket_path, hierarchy, logger))
+    rows.extend(_load_findin_media_rules(findin_media_bucket_path, logger))
     rows.extend(
         _load_ad_cost_media_rules(
             bi_media_bucket_path,
-            hierarchy,
+            list(hierarchy.keys()),
             media_classification_path.name,
             logger,
         )
@@ -552,11 +617,12 @@ def _ensure_findin_job_bucket_rule_table(
     quoted_table = _quote_identifier(table)
     unique_index = _quote_identifier(f"ux_{table}_nk")
     active_index = _quote_identifier(f"ix_{table}_active")
+    match_field_constraint = _quote_identifier(f"ck_{table}_match_field")
 
     create_sql = f"""
     CREATE TABLE IF NOT EXISTS {quoted_schema}.{quoted_table} (
         rule_id BIGSERIAL PRIMARY KEY,
-        match_field TEXT NOT NULL CHECK (match_field IN ('職業', '職業_元', '現在の職業')),
+        match_field TEXT NOT NULL,
         match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'prefix', 'contains', 'regex')),
         match_value TEXT NOT NULL,
         job_bucket TEXT NOT NULL,
@@ -572,6 +638,36 @@ def _ensure_findin_job_bucket_rule_table(
 
     with db.engine.begin() as conn:
         conn.execute(text(create_sql))
+        old_match_field_checks = conn.execute(
+            text(
+                """
+                SELECT c.conname
+                FROM pg_constraint c
+                JOIN pg_class t ON t.oid = c.conrelid
+                JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE
+                    n.nspname = :schema_name
+                    AND t.relname = :table_name
+                    AND c.contype = 'c'
+                    AND pg_get_constraintdef(c.oid) ILIKE '%match_field%'
+                """
+            ),
+            {"schema_name": schema, "table_name": table},
+        ).fetchall()
+        for row in old_match_field_checks:
+            conn.execute(
+                text(
+                    f"ALTER TABLE {quoted_schema}.{quoted_table} "
+                    f"DROP CONSTRAINT IF EXISTS {_quote_identifier(row[0])}"
+                )
+            )
+        conn.execute(
+            text(
+                f"ALTER TABLE {quoted_schema}.{quoted_table} "
+                f"ADD CONSTRAINT {match_field_constraint} "
+                "CHECK (match_field IN ('職業', '職業_元', '現在の職業', '国籍'))"
+            )
+        )
         conn.execute(
             text(
                 f"CREATE UNIQUE INDEX IF NOT EXISTS {unique_index} "
@@ -586,6 +682,113 @@ def _ensure_findin_job_bucket_rule_table(
         )
 
     logger.info("Findin職業くくりルールテーブルを確認/作成: %s", table_name)
+
+
+def _ensure_media_bucket_rule_table(
+    db: DatabasePipeline,
+    table_name: str,
+    logger: logging.Logger,
+) -> None:
+    schema, table = split_schema_table(table_name)
+    quoted_schema = _quote_identifier(schema)
+    quoted_table = _quote_identifier(table)
+    unique_index = _quote_identifier(f"ux_{table}_nk")
+    active_index = _quote_identifier(f"ix_{table}_active")
+
+    create_sql = f"""
+    CREATE TABLE IF NOT EXISTS {quoted_schema}.{quoted_table} (
+        rule_id BIGSERIAL PRIMARY KEY,
+        source_domain TEXT NOT NULL CHECK (source_domain IN ('applicant', 'ad_cost')),
+        match_field TEXT NOT NULL,
+        match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'prefix', 'contains', 'regex')),
+        match_value TEXT NOT NULL,
+        media_major TEXT NOT NULL DEFAULT 'unknown',
+        media_middle TEXT NOT NULL DEFAULT 'unknown',
+        media_bucket TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 100,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        valid_from DATE NOT NULL DEFAULT DATE '2000-01-01',
+        valid_to DATE,
+        note TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """
+
+    with db.engine.begin() as conn:
+        conn.execute(text(create_sql))
+        conn.execute(
+            text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {unique_index} "
+                f"ON {quoted_schema}.{quoted_table} (source_domain, match_field, match_type, match_value, valid_from)"
+            )
+        )
+        conn.execute(
+            text(
+                f"CREATE INDEX IF NOT EXISTS {active_index} "
+                f"ON {quoted_schema}.{quoted_table} (source_domain, is_active, priority)"
+            )
+        )
+        # 旧構造との互換性維持。
+        conn.execute(
+            text(
+                f"ALTER TABLE {quoted_schema}.{quoted_table} "
+                "ALTER COLUMN media_major SET DEFAULT 'unknown'"
+            )
+        )
+        conn.execute(
+            text(
+                f"ALTER TABLE {quoted_schema}.{quoted_table} "
+                "ALTER COLUMN media_middle SET DEFAULT 'unknown'"
+            )
+        )
+
+    logger.info("媒体くくり変換ルールテーブルを確認/作成: %s", table_name)
+
+
+def _ensure_media_bucket_classification_table(
+    db: DatabasePipeline,
+    table_name: str,
+    logger: logging.Logger,
+) -> None:
+    schema, table = split_schema_table(table_name)
+    quoted_schema = _quote_identifier(schema)
+    quoted_table = _quote_identifier(table)
+    unique_index = _quote_identifier(f"ux_{table}_nk")
+    active_index = _quote_identifier(f"ix_{table}_active")
+
+    create_sql = f"""
+    CREATE TABLE IF NOT EXISTS {quoted_schema}.{quoted_table} (
+        classification_id BIGSERIAL PRIMARY KEY,
+        media_bucket TEXT NOT NULL,
+        media_major TEXT NOT NULL,
+        media_middle TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 100,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        valid_from DATE NOT NULL DEFAULT DATE '2000-01-01',
+        valid_to DATE,
+        note TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """
+
+    with db.engine.begin() as conn:
+        conn.execute(text(create_sql))
+        conn.execute(
+            text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {unique_index} "
+                f"ON {quoted_schema}.{quoted_table} (media_bucket, valid_from)"
+            )
+        )
+        conn.execute(
+            text(
+                f"CREATE INDEX IF NOT EXISTS {active_index} "
+                f"ON {quoted_schema}.{quoted_table} (is_active, priority, media_bucket)"
+            )
+        )
+
+    logger.info("媒体分類テーブルを確認/作成: %s", table_name)
 
 
 def _normalize_store_code(value) -> str | None:
@@ -631,7 +834,6 @@ def _load_media_hierarchy(path: Path, logger: logging.Logger) -> dict[str, tuple
 
 def _load_findin_media_rules(
     path: Path,
-    hierarchy: dict[str, tuple[str, str]],
     logger: logging.Logger,
 ) -> list[dict]:
     if not path.exists():
@@ -639,20 +841,23 @@ def _load_findin_media_rules(
 
     xls = pd.ExcelFile(path)
     rows: list[dict] = []
-    priority = 1000
+    original_order = 0
 
     for sheet, match_field in _FINDIN_SHEET_TO_MATCH_FIELD.items():
-        if sheet not in xls.sheet_names:
+        resolved_sheet = _resolve_sheet_name(xls.sheet_names, sheet)
+        if resolved_sheet is None:
             logger.warning("Findinマスタにシートが無いためスキップ: %s (%s)", sheet, path.name)
             continue
 
-        df = pd.read_excel(path, sheet_name=sheet)
+        df = pd.read_excel(path, sheet_name=resolved_sheet)
         df = normalize_column_names(df)
         if df.empty:
             continue
 
-        keyword_col = _pick_keyword_column(df.columns)
+        keyword_col = _pick_keyword_column(df.columns, match_field)
         bucket_col = _pick_column(df.columns, ["媒体くくり"])
+        valid_from_col = _pick_column(df.columns, ["適応開始日", "適用開始日", "valid_from"])
+        valid_to_col = _pick_column(df.columns, ["適応終了日", "適用終了日", "valid_to"])
         if keyword_col is None or bucket_col is None:
             logger.warning("Findinマスタの列不足でスキップ: sheet=%s file=%s", sheet, path.name)
             continue
@@ -666,24 +871,64 @@ def _load_findin_media_rules(
                 continue
 
             match_type, match_value = _parse_keyword_to_match_rule(keyword)
-            major, middle = hierarchy.get(bucket, ("unknown", "unknown"))
+            valid_from = (
+                _normalize_date(row[valid_from_col], default=_DEFAULT_VALID_FROM)
+                if valid_from_col
+                else _DEFAULT_VALID_FROM
+            )
+            valid_to = _normalize_date(row[valid_to_col], default=None) if valid_to_col else None
             rows.append(
                 {
                     "source_domain": "applicant",
                     "match_field": match_field,
                     "match_type": match_type,
                     "match_value": match_value,
-                    "media_major": major,
-                    "media_middle": middle,
+                    # 分類情報は dim.media_bucket_classification で付与する。
+                    "media_major": "unknown",
+                    "media_middle": "unknown",
                     "media_bucket": bucket,
-                    "priority": priority,
+                    "priority": 0,
                     "is_active": True,
-                    "valid_from": _DEFAULT_VALID_FROM,
-                    "valid_to": None,
-                    "note": f"{path.name}:{sheet}",
+                    "valid_from": valid_from,
+                    "valid_to": valid_to,
+                    "note": f"{path.name}:{resolved_sheet}",
+                    "_original_order": original_order,
                 }
             )
-            priority += 1
+            original_order += 1
+
+    rows = _reassign_rule_priority(rows, start_priority=1000)
+
+    # Force canonical bucket for ShiftWorks across all applicant match fields.
+    # Keep these priorities ahead of sheet-derived rules (which start at 1000)
+    # so they act as deterministic normalization in the master layer.
+    shiftworks_priority = 100
+    for match_field in [
+        "メディア",
+        "メディア備考",
+        "メディア元名",
+        "何を見て応募しましたか（〜230302）",
+        "何を見て応募しましたか（特定ブランド）",
+        "何を見て応募しましたか",
+        "店舗へ共有事項",
+    ]:
+        rows.append(
+            {
+                "source_domain": "applicant",
+                "match_field": match_field,
+                "match_type": "contains",
+                "match_value": _SHIFTWORKS_KEYWORD,
+                "media_major": "unknown",
+                "media_middle": "unknown",
+                "media_bucket": _SHIFTWORKS_BUCKET,
+                "priority": shiftworks_priority,
+                "is_active": True,
+                "valid_from": _DEFAULT_VALID_FROM,
+                "valid_to": None,
+                "note": "system:shiftworks_normalization",
+            }
+        )
+        shiftworks_priority += 1
 
     logger.info("Findin媒体マスタ読込: %s (rows=%s)", path.name, len(rows))
     return rows
@@ -691,7 +936,7 @@ def _load_findin_media_rules(
 
 def _load_ad_cost_media_rules(
     path: Path,
-    hierarchy: dict[str, tuple[str, str]],
+    known_buckets: list[str],
     classification_source_name: str,
     logger: logging.Logger,
 ) -> list[dict]:
@@ -716,7 +961,7 @@ def _load_ad_cost_media_rules(
         raise ValueError(f"Unexpected columns in BI media master: {path.name}")
 
     rows: list[dict] = []
-    priority = 2000
+    original_order = 0
     for _, row in df.iterrows():
         keyword = _normalize_text(row[keyword_col])
         bucket = _normalize_text(row[bucket_col])
@@ -726,36 +971,60 @@ def _load_ad_cost_media_rules(
             continue
 
         match_type, match_value = _parse_keyword_to_match_rule(keyword)
-        major, middle = hierarchy.get(bucket, ("unknown", "unknown"))
         rows.append(
             {
                 "source_domain": "ad_cost",
                 "match_field": "掲載媒体名",
                 "match_type": match_type,
                 "match_value": match_value,
-                "media_major": major,
-                "media_middle": middle,
+                # 分類情報は dim.media_bucket_classification で付与する。
+                "media_major": "unknown",
+                "media_middle": "unknown",
                 "media_bucket": bucket,
-                "priority": priority,
+                "priority": 0,
                 "is_active": True,
                 "valid_from": _DEFAULT_VALID_FROM,
                 "valid_to": None,
                 "note": f"{path.name}:{sheet}",
+                "_original_order": original_order,
             }
         )
-        priority += 1
+        original_order += 1
+
+    rows = _reassign_rule_priority(rows, start_priority=2000)
+
+    # Force canonical bucket for ShiftWorks in ad-cost matching fields.
+    shiftworks_priority = 200
+    for match_field in ["掲載媒体名", "媒体くくり", "取引先名"]:
+        rows.append(
+            {
+                "source_domain": "ad_cost",
+                "match_field": match_field,
+                "match_type": "contains",
+                "match_value": _SHIFTWORKS_KEYWORD,
+                "media_major": "unknown",
+                "media_middle": "unknown",
+                "media_bucket": _SHIFTWORKS_BUCKET,
+                "priority": shiftworks_priority,
+                "is_active": True,
+                "valid_from": _DEFAULT_VALID_FROM,
+                "valid_to": None,
+                "note": "system:shiftworks_normalization",
+            }
+        )
+        shiftworks_priority += 1
 
     # 媒体くくりそのものが ad_cost_raw に入るケース向けのフォールバックルール。
     fallback_priority = 9000
-    for bucket, (major, middle) in sorted(hierarchy.items()):
+    for bucket in sorted(set(known_buckets)):
         rows.append(
             {
                 "source_domain": "ad_cost",
                 "match_field": "媒体くくり",
                 "match_type": "exact",
                 "match_value": bucket,
-                "media_major": major,
-                "media_middle": middle,
+                "media_major": "unknown",
+                "media_middle": "unknown",
                 "media_bucket": bucket,
                 "priority": fallback_priority,
                 "is_active": True,
@@ -780,8 +1049,9 @@ def _load_findin_job_bucket_rules(path: Path, logger: logging.Logger) -> list[di
 
     targets: list[tuple[str, str]] = []
     for sheet, match_field in _FINDIN_JOB_SHEET_TO_MATCH_FIELD.items():
-        if sheet in xls.sheet_names:
-            targets.append((sheet, match_field))
+        resolved_sheet = _resolve_sheet_name(xls.sheet_names, sheet)
+        if resolved_sheet is not None:
+            targets.append((resolved_sheet, match_field))
 
     if not targets and xls.sheet_names:
         inferred_targets: list[tuple[str, str]] = []
@@ -867,6 +1137,45 @@ def _parse_keyword_to_match_rule(keyword: str) -> tuple[str, str]:
     return "contains", value
 
 
+def _reassign_rule_priority(rows: list[dict], start_priority: int) -> list[dict]:
+    """Prioritize specific rules first so broad keywords do not preempt detailed mappings."""
+    if not rows:
+        return rows
+
+    field_order: dict[str, int] = {}
+    for row in rows:
+        field = str(row.get("match_field", ""))
+        if field not in field_order:
+            field_order[field] = len(field_order)
+
+    match_type_rank = {
+        "exact": 0,
+        "prefix": 1,
+        "contains": 2,
+        "regex": 3,
+    }
+
+    def _sort_key(row: dict) -> tuple[int, int, int, int]:
+        match_type = str(row.get("match_type", "contains"))
+        value = str(row.get("match_value", ""))
+        # For text matching rules, prefer longer keywords first (e.g. 本社一括 variants over generic terms).
+        specificity = -len(value) if match_type in {"exact", "prefix", "contains"} else 0
+        return (
+            field_order.get(str(row.get("match_field", "")), 999),
+            match_type_rank.get(match_type, 9),
+            specificity,
+            int(row.get("_original_order", 0)),
+        )
+
+    sorted_rows = sorted(rows, key=_sort_key)
+
+    for idx, row in enumerate(sorted_rows):
+        row["priority"] = start_priority + idx
+        row.pop("_original_order", None)
+
+    return sorted_rows
+
+
 def _normalize_source_domain(value: str | None) -> str | None:
     normalized = (value or "").strip().lower()
     if normalized in {"applicant", "応募", "fi", "findin"}:
@@ -907,13 +1216,23 @@ def _normalize_date(value, default: date | None) -> date | None:
     return dt.date()
 
 
-def _pick_keyword_column(columns) -> str | None:
+def _pick_keyword_column(columns, default_match_field: str | None = None) -> str | None:
     keyword_like = [
         col for col in columns if isinstance(col, str) and ("検索キーワード" in col or col == "key")
     ]
     if keyword_like:
         return keyword_like[0]
-    return _pick_column(columns, ["掲載媒体略名", "掲載媒体名", "メディア", "メディア備考", "メディア元名"])
+
+    candidates: list[str] = []
+    if default_match_field:
+        candidates.append(default_match_field)
+        if "〜" in default_match_field:
+            candidates.append(default_match_field.replace("〜", "～"))
+        if "～" in default_match_field:
+            candidates.append(default_match_field.replace("～", "〜"))
+
+    candidates.extend(["掲載媒体略名", "掲載媒体名", "メディア", "メディア備考", "メディア元名"])
+    return _pick_column(columns, candidates)
 
 
 def _pick_job_keyword_column(columns, default_match_field: str) -> str | None:
@@ -942,6 +1261,8 @@ def _infer_findin_job_match_field_from_sheet(sheet_name: str) -> str | None:
 
     if "現在" in name and "職業" in name:
         return "現在の職業"
+    if "国籍" in name:
+        return "国籍"
     if "職業" in name and ("_元" in name or "元" in name):
         return "職業_元"
     if "職業" in name:
@@ -954,6 +1275,29 @@ def _pick_column(columns, candidates: list[str]) -> str | None:
     for candidate in candidates:
         if candidate in column_set:
             return column_set[candidate]
+
+    normalized_column_set: dict[str, str] = {}
+    for column in columns:
+        normalized = _normalize_sheet_name(str(column))
+        if normalized not in normalized_column_set:
+            normalized_column_set[normalized] = column
+
+    for candidate in candidates:
+        normalized_candidate = _normalize_sheet_name(candidate)
+        if normalized_candidate in normalized_column_set:
+            return normalized_column_set[normalized_candidate]
+    return None
+
+
+def _normalize_sheet_name(value: str) -> str:
+    return str(value).replace("～", "〜").strip()
+
+
+def _resolve_sheet_name(sheet_names: list[str], candidate: str) -> str | None:
+    normalized_candidate = _normalize_sheet_name(candidate)
+    for sheet_name in sheet_names:
+        if _normalize_sheet_name(sheet_name) == normalized_candidate:
+            return sheet_name
     return None
 
 
@@ -967,6 +1311,21 @@ def _empty_media_rule_df() -> pd.DataFrame:
             "media_major",
             "media_middle",
             "media_bucket",
+            "priority",
+            "is_active",
+            "valid_from",
+            "valid_to",
+            "note",
+        ]
+    )
+
+
+def _empty_media_classification_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        columns=[
+            "media_bucket",
+            "media_major",
+            "media_middle",
             "priority",
             "is_active",
             "valid_from",

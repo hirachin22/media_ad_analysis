@@ -60,7 +60,7 @@ pip install -r requirements.txt
 - `FINDIN_REQUIRED_COLUMNS` は raw元データの必須列のみ指定（媒体分類列はDB側で付与）
 - `DROPBOX_REQUIRED_COLUMNS` も raw元データの必須列のみ指定（媒体分類列は付与列として別管理）
 - 応募者raw取込では `応募者ID + 応募者NO` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
-- 掲載費用raw取込では `申請番号 + CSM.店舗コード` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
+- 掲載費用raw取込では `申請番号 + 店舗コード` を複合キーとしてキー同期（同一キーは更新、ファイル側のみは追記、DB側のみは削除）
 - Dropbox取込では `媒体大くくり` を `媒体くくり` に自動統合（名称ゆれ対策）
 - 掲載費用の業務変換（`合計` 行除外、`削除ステータス` 除外、`111401 -> 111402` 補正）はDB側SQLで実施
 - 応募者の最終集計は `raw.applicant_raw` / `raw.ad_cost_raw` から `refresh_bucketed_mart.sql` で作成
@@ -197,9 +197,9 @@ GUIでは以下をボタンで実行できます。
 - 3) 掲載費用データ元を選択してrawテーブルへ投入
 - 4) 応募者rawのPIIマスク更新 + マスタ更新 + stg/mart集計SQL + View更新
 - 5) PowerQuery CSV出力のみ
-- M1-1) 媒体分類マスタをファイル指定して全入替（`dim.media_bucket_rule`）
-- M1-2) Findin媒体くくり変換マスタをファイル指定して全入替（`dim.media_bucket_rule`）
-- M1-3) BI媒体くくり変換マスタをファイル指定して全入替（`dim.media_bucket_rule`）
+- M1-1) 媒体分類マスタをファイル指定して全入替（`dim.media_bucket_rule` + `dim.media_bucket_classification`）
+- M1-2) Findin媒体くくり変換マスタをファイル指定して全入替（`dim.media_bucket_rule` + `dim.media_bucket_classification`）
+- M1-3) BI媒体くくり変換マスタをファイル指定して全入替（`dim.media_bucket_rule` + `dim.media_bucket_classification`）
 - M1-4) Findin職業くくり変換マスタをファイル指定して全入替（`dim.findin_job_bucket_rule`）
 - M2) 店舗キー対応マスタをファイル指定して全入替（`dim.store_key_map`）
 - M3) 店舗一覧マスタをファイル指定して全入替（`dim.store`）
@@ -209,7 +209,7 @@ GUIでは以下をボタンで実行できます。
 - 実行条件は固定の「実行パラメータ」欄ではなく、各ボタン押下時の対話ダイアログで入力します。
 - 1) はダイアログで「応募者データ / 掲載費用データ」と「開始月 / 終了月（YYYY-MM）」を選択します。
 - 4) は rawテーブルを起点に処理するため、応募者は先に 2) を実行してください。
-- M1-1/M1-2/M1-3 は、選択した1ファイルだけ差し替え、残りの媒体マスタは既定ファイルを使って `dim.media_bucket_rule` を全入替します。
+- M1-1/M1-2/M1-3 は、選択した1ファイルだけ差し替え、残りの媒体マスタは既定ファイルを使って `dim.media_bucket_rule` / `dim.media_bucket_classification` を全入替します。
 - M1-4/M2/M3 はいずれも全入替（TRUNCATE + INSERT）で更新します。
 
 ## 4. パイプラインの処理順
@@ -218,7 +218,7 @@ GUIでは以下をボタンで実行できます。
 2. Rawテーブルへ取り込み
 3. 応募者PIIマスク層を作成/更新（`create_applicant_masking_layer.sql` / `secure.refresh_applicant_pii_map`）
 4. （任意）`--with-dropbox-ingest` 指定時のみDropbox受領フォルダのCSVを取込
-5. マスタテーブルを全量更新（`dim.media_bucket_rule` / `dim.findin_job_bucket_rule` / `dim.store_key_map` / `dim.store`）
+5. マスタテーブルを全量更新（`dim.media_bucket_rule` / `dim.media_bucket_classification` / `dim.findin_job_bucket_rule` / `dim.store_key_map` / `dim.store`）
 6. stg/mart更新SQLを実行（`MART_REFRESH_SQL_FILES`）
 7. View更新SQLを実行（`VIEW_SQL_FILES`）
 8. 必要時、PowerQuery向けCSVをDropboxへ出力
@@ -228,12 +228,17 @@ GUIでは以下をボタンで実行できます。
 - 媒体分類マスタ（`MASTER_MEDIA_CLASSIFICATION_FILE`）
 	- `分類` シートを優先して読込（なければ先頭シート）
 	- `媒体くくり` / `大分類` / `中分類` を使用
+    - 読み込んだ分類は `dim.media_bucket_classification` に全量反映
 - Findin媒体くくり変換マスタ（`MASTER_FINDIN_MEDIA_BUCKET_FILE`）
 	- `メディア` / `メディア備考` / `メディア元名` の各シートを個別読込
 	- シートごとに `match_field` を固定してルール化
+	- 任意列として `適応開始日`（または `適用開始日`）/ `適応終了日`（または `適用終了日`）を指定可能
+	- 期間判定は応募データの `applied_at`（日単位）で実施
+    - 読み込んだ変換ルールは `dim.media_bucket_rule` に全量反映（媒体くくり変換のみ）
 - BI媒体くくり変換マスタ（`MASTER_BI_MEDIA_BUCKET_FILE`）
 	- `掲載媒体略名` シートを優先して読込（なければ先頭シート）
 	- `掲載媒体略名_検索キーワード`（または同義列）と `媒体くくり` を使用
+    - 読み込んだ変換ルールは `dim.media_bucket_rule` に全量反映（媒体くくり変換のみ）
 - Findin職業くくり変換マスタ（`MASTER_FINDIN_JOB_BUCKET_FILE`）
 	- `職業` / `職業_元` / `現在の職業` のシート名を優先して読込
 	- 上記シート名が無い場合、先頭2シートを `職業_元` / `現在の職業` として順序割当
@@ -287,7 +292,7 @@ GUIでは以下をボタンで実行できます。
 	- キー: `応募者ID + 応募者NO`
 	- 同一キー: 更新、ファイル側のみ: 追記、DB側のみ: 削除
 - 掲載費用raw取込をキー同期へ変更
-	- キー: `申請番号 + CSM.店舗コード`
+	- キー: `申請番号 + 店舗コード`
 	- 同一キー: 更新、ファイル側のみ: 追記、DB側のみ: 削除
 - 店舗一覧マスタ（store）取込を追加
 	- `MASTER_STORE_LIST_FILE` / `STORE_MASTER_TABLE` 設定を追加

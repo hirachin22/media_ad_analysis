@@ -83,6 +83,7 @@ class AppSettings:
     mart_ad_cost_monthly_table: str
     mart_applicant_ad_cost_monthly_table: str
     dim_media_bucket_rule_table: str
+    dim_media_bucket_classification_table: str
     dim_findin_job_bucket_rule_table: str
     dim_store_key_map_table: str
     store_master_table: str
@@ -101,6 +102,10 @@ class AppSettings:
     powerquery_findin_cleaned_view_name: str
     powerquery_findin_cleaned_export_filename: str
     findin_required_columns: list[str]
+    zaiseki_target_table: str
+    zaiseki_goal_dir: str
+    zaiseki_monthly_dir: str
+    zaiseki_export_csv_path: str
 
     @property
     def db_url(self) -> str:
@@ -167,7 +172,20 @@ class AppSettings:
 
     @property
     def master_findin_job_bucket_path(self) -> Path:
-        return self.master_dir_path / self.master_findin_job_bucket_file
+        preferred = self.master_dir_path / self.master_findin_job_bucket_file
+        if preferred.exists():
+            return preferred
+
+        for fallback_name in ("FI職業くくり変換マスタ.xlsx", "Findin職業くくり変換マスタ.xlsx"):
+            fallback = self.master_dir_path / fallback_name
+            if fallback.exists():
+                return fallback
+
+        discovered = sorted(self.master_dir_path.glob("*職業くくり*マスタ*.xlsx"))
+        if discovered:
+            return discovered[0]
+
+        return preferred
 
     @property
     def master_store_key_map_path(self) -> Path:
@@ -176,6 +194,21 @@ class AppSettings:
     @property
     def master_store_list_path(self) -> Path:
         return self.master_dir_path / self.master_store_list_file
+
+    @property
+    def zaiseki_goal_dir_path(self) -> Path:
+        return _resolve_path(self.zaiseki_goal_dir, "data/raw_zaiseki/goal")
+
+    @property
+    def zaiseki_monthly_dir_path(self) -> Path:
+        return _resolve_path(self.zaiseki_monthly_dir, "data/raw_zaiseki/monthly")
+
+    @property
+    def zaiseki_export_csv_path_value(self) -> Path | None:
+        """設定があれば加工済みCSVの出力先パスを返す。空なら None。"""
+        if not self.zaiseki_export_csv_path:
+            return None
+        return _resolve_path(self.zaiseki_export_csv_path, "data/processed/在籍目標データ.csv")
 
     def get_site_credentials(self, site_name: str) -> tuple[str, str]:
         normalized = site_name.strip().lower()
@@ -201,6 +234,8 @@ class AppSettings:
             self.master_dir_path,
             self.log_dir_path,
             self.state_dir_path,
+            self.zaiseki_goal_dir_path,
+            self.zaiseki_monthly_dir_path,
         ]
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)
@@ -238,7 +273,7 @@ class AppSettings:
             ),
             master_findin_job_bucket_file=os.getenv(
                 "MASTER_FINDIN_JOB_BUCKET_FILE",
-                "Findin職業くくり変換マスタ.xlsx",
+                "FI職業くくり変換マスタ.xlsx",
             ),
             master_store_key_map_file=os.getenv(
                 "MASTER_STORE_KEY_MAP_FILE",
@@ -289,6 +324,10 @@ class AppSettings:
                 "DIM_MEDIA_BUCKET_RULE_TABLE",
                 "dim.media_bucket_rule",
             ),
+            dim_media_bucket_classification_table=os.getenv(
+                "DIM_MEDIA_BUCKET_CLASSIFICATION_TABLE",
+                "dim.media_bucket_classification",
+            ),
             dim_findin_job_bucket_rule_table=os.getenv(
                 "DIM_FINDIN_JOB_BUCKET_RULE_TABLE",
                 "dim.findin_job_bucket_rule",
@@ -317,7 +356,7 @@ class AppSettings:
             ),
             dropbox_required_columns=_to_csv_list(
                 os.getenv("DROPBOX_REQUIRED_COLUMNS"),
-                ["申請番号", "CSM.店舗コード", "取引先名", "掲載媒体名", "掲載日"],
+                ["申請番号", "店舗コード", "取引先名", "掲載媒体名", "掲載日"],
             ),
             mart_refresh_sql_files=_to_csv_list(
                 os.getenv("MART_REFRESH_SQL_FILES"),
@@ -326,9 +365,13 @@ class AppSettings:
             view_sql_files=_to_csv_list(
                 os.getenv("VIEW_SQL_FILES"),
                 [
+                    "vw_mart_findin_cleaned.sql",
+                    "vw_mart_applicant_step4_enriched.sql",
+                    "vw_mart_applicant_step5_monthly_bucket.sql",
+                    "vw_mart_ad_cost_step2_normalized.sql",
+                    "vw_mart_ad_cost_step3_monthly_bucket.sql",
                     "vw_mart_applicant_ad_cost_with_store.sql",
                     "vw_mart_applicant_ad_cost_with_store_group_by.sql",
-                    "vw_mart_findin_cleaned.sql",
                 ],
             ),
             powerquery_view_name=os.getenv("POWERQUERY_VIEW_NAME", "vw_mart_applicant_ad_cost_with_store"),
@@ -355,5 +398,12 @@ class AppSettings:
             findin_required_columns=_to_csv_list(
                 os.getenv("FINDIN_REQUIRED_COLUMNS"),
                 ["応募者ID", "店舗コード", "応募日時"],
+            ),
+            zaiseki_target_table=os.getenv("ZAISEKI_TARGET_TABLE", "raw.zaiseki_target_raw"),
+            zaiseki_goal_dir=os.getenv("ZAISEKI_GOAL_DIR", "data/raw_zaiseki/goal"),
+            zaiseki_monthly_dir=os.getenv("ZAISEKI_MONTHLY_DIR", "data/raw_zaiseki/monthly"),
+            zaiseki_export_csv_path=os.getenv(
+                "ZAISEKI_EXPORT_CSV_PATH",
+                "data/processed/在籍目標データ.csv",
             ),
         )

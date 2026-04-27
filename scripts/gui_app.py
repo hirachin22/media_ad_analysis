@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import BOTH, END, LEFT, W, X, filedialog, messagebox, scrolledtext, ttk
 import tkinter as tk
 
 import pandas as pd
+from sqlalchemy import text
 
 from scripts.etl.csv_transformer import clean_findin_csv
 from scripts.etl.db_loader import DatabasePipeline
 from scripts.etl.logging_utils import build_logger
+from scripts.etl.master_export import EXPORT_TARGETS, export_all_masters_to_excel
 from scripts.etl.master_ingest import (
     refresh_master_tables,
     replace_findin_job_bucket_rule_table_from_file,
@@ -99,7 +102,7 @@ class ETLControlApp:
                 self._action_jom_cost_load,
             ),
             (
-                "4) 応募者rawのマスク更新＋マスタ集計＋View更新",
+                "4) 応募者rawのマスク更新＋stg/mart集計＋View更新",
                 self._action_clean_and_load_applicant,
             ),
             (
@@ -150,6 +153,10 @@ class ETLControlApp:
                 "M3) 店舗一覧マスタをファイル指定して全入替",
                 self._action_replace_store_master,
             ),
+            (
+                "M-EX) 現在のDBマスタをExcelに書き出し（バックアップ用）",
+                self._action_export_masters_to_excel,
+            ),
         ]
 
         master_frame.columnconfigure(0, weight=1)
@@ -158,6 +165,47 @@ class ETLControlApp:
             row = index // 2
             col = index % 2
             btn = ttk.Button(master_frame, text=label, command=command)
+            btn.grid(row=row, column=col, sticky="ew", padx=4, pady=3)
+            self.action_buttons.append(btn)
+
+        utility_frame = ttk.LabelFrame(container, text="低頻度機能 / Optional Utilities", padding=6)
+        utility_frame.pack(fill=X, pady=(6, 0))
+        utility_frame.columnconfigure(0, weight=1)
+        utility_frame.columnconfigure(1, weight=1)
+
+        utility_buttons = [
+            (
+                "U1) 媒体くくりパターン一覧CSVを出力（cp932）",
+                self._action_export_applicant_bucketed_media_join_csv,
+            ),
+        ]
+
+        for index, (label, command) in enumerate(utility_buttons):
+            row = index // 2
+            col = index % 2
+            btn = ttk.Button(utility_frame, text=label, command=command)
+            btn.grid(row=row, column=col, sticky="ew", padx=4, pady=3)
+            self.action_buttons.append(btn)
+
+        zaiseki_frame = ttk.LabelFrame(container, text="在籍目標データ / Zaiseki Target", padding=6)
+        zaiseki_frame.pack(fill=X, pady=(6, 0))
+        zaiseki_frame.columnconfigure(0, weight=1)
+        zaiseki_frame.columnconfigure(1, weight=1)
+
+        zaiseki_buttons = [
+            (
+                "Z1) 在籍目標データを更新（既定フォルダ自動取込）",
+                self._action_load_zaiseki_auto,
+            ),
+            (
+                "Z2) 在籍目標データを更新（ファイル個別指定）",
+                self._action_load_zaiseki_pick,
+            ),
+        ]
+        for index, (label, command) in enumerate(zaiseki_buttons):
+            row = index // 2
+            col = index % 2
+            btn = ttk.Button(zaiseki_frame, text=label, command=command)
             btn.grid(row=row, column=col, sticky="ew", padx=4, pady=3)
             self.action_buttons.append(btn)
 
@@ -348,7 +396,7 @@ class ETLControlApp:
             action_name,
             _task,
             confirm_message=(
-                "dim.media_bucket_rule を全入替します。\n"
+                "dim.media_bucket_rule / dim.media_bucket_classification を全入替します。\n"
                 f"- 選択対象: {selected_label} = {selected_path.name}\n"
                 f"- 媒体分類: {classification_path.name}\n"
                 f"- Findin媒体: {findin_path.name}\n"
@@ -516,6 +564,250 @@ class ETLControlApp:
                 "実行しますか？"
             ),
         )
+
+    def _action_export_masters_to_excel(self) -> None:
+        # 対象マスタの選択ダイアログ
+        selected_targets = self._ask_master_export_targets()
+        if selected_targets is None:
+            return  # キャンセル
+        if not selected_targets:
+            messagebox.showinfo("マスタ書き出し", "対象が選択されていません。")
+            return
+
+        default_dir = (
+            Path.home()
+            / "SRCグループ Dropbox"
+            / "システム用_TSC"
+            / "medhia_ad-analysis_data"
+            / "export"
+        )
+
+        chosen = filedialog.askdirectory(
+            title="マスタ出力先フォルダを選択（キャンセルで既定Dropboxフォルダ）",
+            initialdir=str(default_dir.parent if default_dir.parent.exists() else Path.home()),
+            mustexist=False,
+        )
+        output_dir = Path(chosen) if chosen else default_dir
+
+        def _task(logger, _run_id: str) -> None:
+            db = DatabasePipeline(settings=self.settings, logger=logger)
+            written = export_all_masters_to_excel(
+                settings=self.settings,
+                db=db,
+                logger=logger,
+                output_dir=output_dir,
+                targets=selected_targets,
+            )
+            if not written:
+                logger.warning("出力対象のマスタがありませんでした。")
+                return
+            logger.info("出力件数: %s", len(written))
+            for path in written:
+                logger.info(" - %s", path)
+
+        target_labels = "\n".join(
+            f"  - {EXPORT_TARGETS[k]}" for k in selected_targets
+        )
+        self._run_async(
+            "現在のDBマスタをExcelに書き出し",
+            _task,
+            confirm_message=(
+                "現在DBに登録されているマスタをExcel形式で書き出します。\n"
+                f"- 出力先: {output_dir}\n"
+                f"- 対象:\n{target_labels}\n"
+                "ファイル名にはタイムスタンプが付与されます。実行しますか？"
+            ),
+        )
+
+    def _ask_master_export_targets(self) -> list[str] | None:
+        """マスタ書き出し対象を選択するダイアログ。
+
+        Returns:
+            選択されたキーのリスト（EXPORT_TARGETSのキー順）。
+            キャンセル時はNone。
+        """
+        dialog = tk.Toplevel(self.root)
+        dialog.title("書き出すマスタを選択")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+
+        ttk.Label(
+            dialog,
+            text="書き出したいマスタファイルを選択してください:",
+        ).pack(padx=16, pady=(16, 8), anchor=W)
+
+        vars_map: dict[str, tk.BooleanVar] = {}
+        frame = ttk.Frame(dialog)
+        frame.pack(padx=16, pady=4, fill=X)
+        for key, label in EXPORT_TARGETS.items():
+            var = tk.BooleanVar(value=True)
+            vars_map[key] = var
+            ttk.Checkbutton(frame, text=label, variable=var).pack(anchor=W)
+
+        # 全選択/全解除ボタン
+        btn_frame = ttk.Frame(dialog)
+        btn_frame.pack(padx=16, pady=(4, 0), fill=X)
+
+        def _select_all() -> None:
+            for v in vars_map.values():
+                v.set(True)
+
+        def _clear_all() -> None:
+            for v in vars_map.values():
+                v.set(False)
+
+        ttk.Button(btn_frame, text="全選択", command=_select_all).pack(side=LEFT, padx=(0, 4))
+        ttk.Button(btn_frame, text="全解除", command=_clear_all).pack(side=LEFT)
+
+        result: dict[str, list[str] | None] = {"value": None}
+
+        def _on_ok() -> None:
+            result["value"] = [k for k, v in vars_map.items() if v.get()]
+            dialog.destroy()
+
+        def _on_cancel() -> None:
+            result["value"] = None
+            dialog.destroy()
+
+        action_frame = ttk.Frame(dialog)
+        action_frame.pack(padx=16, pady=12, fill=X)
+        ttk.Button(action_frame, text="OK", command=_on_ok).pack(side=LEFT, padx=(0, 8))
+        ttk.Button(action_frame, text="キャンセル", command=_on_cancel).pack(side=LEFT)
+
+        dialog.protocol("WM_DELETE_WINDOW", _on_cancel)
+        dialog.wait_window()
+        return result["value"]
+
+
+
+    def _action_export_applicant_bucketed_media_join_csv(self) -> None:
+        default_dir = self.settings.dropbox_export_dir_path
+        chosen = filedialog.askdirectory(
+            title="CSV出力先フォルダを選択（キャンセルで既定フォルダ）",
+            initialdir=str(default_dir if default_dir.exists() else Path.cwd()),
+            mustexist=False,
+        )
+        output_dir = Path(chosen) if chosen else default_dir
+
+        def _task(logger, _run_id: str) -> None:
+            db = DatabasePipeline(settings=self.settings, logger=logger)
+            db.ensure_schemas()
+
+            sql = """
+            SELECT DISTINCT
+                s.media_bucket AS "媒体くくり",
+                a."メディア",
+                a."メディア備考",
+                a."メディア元名",
+                a."何を見て応募しましたか",
+                a."何を見て応募しましたか（特定ブランド）",
+                a."何を見て応募しましたか（〜230302）" AS "何を見て応募しましたか（～230302）",
+                a."店舗へ共有事項"
+            FROM stg.applicant_bucketed s
+            LEFT JOIN raw.applicant_raw a
+              ON a._id = s.applicant_row_id
+            WHERE COALESCE(NULLIF(TRIM(COALESCE(s.media_bucket, '')), ''), 'unknown') <> ''
+            """
+
+            logger.info("媒体くくりパターン抽出クエリを実行中（applicant_row_idでrawに直接JOIN）")
+            with db.engine.connect() as conn:
+                df = pd.read_sql(text(sql), conn)
+            logger.info("クエリ取得完了: rows=%s", len(df))
+
+            output_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_path = output_dir / f"applicant_bucketed_media_patterns_{ts}.csv"
+            df.to_csv(out_path, index=False, encoding="cp932", errors="replace")
+
+            logger.info("CSV出力完了: %s (rows=%s, encoding=cp932)", out_path, len(df))
+
+        self._run_async(
+            "媒体くくりパターン一覧CSVを出力",
+            _task,
+            confirm_message=(
+                "stg.applicant_bucketed と raw.applicant_raw を\n"
+                "キー（applicant_no + 応募者ID）で突合し、\n"
+                "媒体くくりと媒体関連項目のユニーク組み合わせのみCSV出力します。\n"
+                "（応募者ID / applicant_no は出力しません）\n"
+                f"- 出力先: {output_dir}\n"
+                "- 文字コード: cp932\n"
+                "実行しますか？"
+            ),
+        )
+
+    def _action_load_zaiseki_auto(self) -> None:
+        """既定フォルダから在籍目標データを自動取込（タスクスケジューラと同じ動作）。"""
+        from scripts.etl.zaiseki_ingest import discover_zaiseki_inputs, run_zaiseki_pipeline
+
+        goal_csv, monthly_xlsxs = discover_zaiseki_inputs(self.settings)
+        export_path = self.settings.zaiseki_export_csv_path_value
+        confirm = (
+            "在籍目標データを既定フォルダから取込み、DBへ更新追記します。\n"
+            f"- 目標数CSV: {goal_csv if goal_csv else '(未検出)'}\n"
+            f"- 月別集計 ({len(monthly_xlsxs)}件): {self.settings.zaiseki_monthly_dir_path}\n"
+            f"- 投入先テーブル: {self.settings.zaiseki_target_table}\n"
+            f"- CSV出力: {export_path if export_path else '(無効)'}\n"
+            "実行しますか？"
+        )
+
+        def _task(logger, _run_id: str) -> None:
+            run_zaiseki_pipeline(settings=self.settings, logger=logger)
+
+        self._run_async("在籍目標データ取込（自動）", _task, confirm_message=confirm)
+
+    def _action_load_zaiseki_pick(self) -> None:
+        """ファイルを個別に選択して在籍目標データを取込む。"""
+        from scripts.etl.zaiseki_ingest import run_zaiseki_pipeline
+
+        goal_csv = filedialog.askopenfilename(
+            title="QlikSense-目標数データ.csv を選択",
+            filetypes=[("CSVファイル", "*.csv"), ("すべてのファイル", "*.*")],
+            initialdir=str(self.settings.zaiseki_goal_dir_path),
+        )
+        if not goal_csv:
+            messagebox.showwarning("中断", "目標数データCSVが未選択のため中止しました。")
+            return
+        monthly_files = filedialog.askopenfilenames(
+            title="QlikSense月別集計 Excel（複数可・スキップ可）を選択",
+            filetypes=[
+                ("Excel", "*.xlsx *.xlsm *.xls"),
+                ("すべてのファイル", "*.*"),
+            ],
+            initialdir=str(self.settings.zaiseki_monthly_dir_path),
+        )
+
+        export_default = self.settings.zaiseki_export_csv_path_value
+        export_chosen = filedialog.asksaveasfilename(
+            title="加工済みCSVの出力先（キャンセルで設定値を使用、空ならスキップ）",
+            defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialdir=str(export_default.parent) if export_default else str(self.settings.processed_dir_path),
+            initialfile=export_default.name if export_default else "在籍目標データ.csv",
+        )
+        export_path = Path(export_chosen) if export_chosen else export_default
+
+        monthly_paths = [Path(p) for p in monthly_files]
+
+        confirm = (
+            "選択ファイルで在籍目標データを取込み、DBへ更新追記します。\n"
+            f"- 目標数CSV: {Path(goal_csv).name}\n"
+            f"- 月別集計: {len(monthly_paths)} 件\n"
+            f"- 投入先テーブル: {self.settings.zaiseki_target_table}\n"
+            f"- CSV出力: {export_path if export_path else '(無効)'}\n"
+            "実行しますか？"
+        )
+
+        def _task(logger, _run_id: str) -> None:
+            run_zaiseki_pipeline(
+                settings=self.settings,
+                logger=logger,
+                goal_csv_path=Path(goal_csv),
+                monthly_xlsx_paths=monthly_paths,
+                export_csv_path=export_path,
+            )
+
+        self._run_async("在籍目標データ取込（個別指定）", _task, confirm_message=confirm)
 
     def _ask_download_request_dialog(self, title: str, include_site: bool = True) -> tuple[str, str, str] | None:
         dialog = tk.Toplevel(self.root)
@@ -1082,26 +1374,34 @@ class ETLControlApp:
         def _task(logger, run_id: str) -> None:
             db = DatabasePipeline(settings=self.settings, logger=logger)
             db.ensure_schemas()
-            logger.info("[4統合 1/4] 応募者PIIマスク層を作成/更新")
+            total_start = time.perf_counter()
+
+            logger.info("[4統合 1/3] 応募者PIIマスク層を作成/更新")
+            step_start = time.perf_counter()
             db.ensure_applicant_masking_layer()
             db.refresh_applicant_pii_map()
+            logger.info("[4統合 1/3] 完了 (%.2f秒)", time.perf_counter() - step_start)
 
-            logger.info("[4統合 2/4] マスタ更新とstg/mart再集計を開始")
-            refresh_master_tables(self.settings, db, logger)
+            logger.info("[4統合 2/3] stg/mart再集計を開始（マスタ更新は M1〜M3 で実施済みのものを使用）")
+            step_start = time.perf_counter()
             self._run_mart_refresh_sql(db)
+            logger.info("[4統合 2/3] 完了 (%.2f秒)", time.perf_counter() - step_start)
 
-            logger.info("[4統合 3/4] View更新を開始")
+            logger.info("[4統合 3/3] View更新を開始")
+            step_start = time.perf_counter()
             sql_files = [self.settings.sql_dir_path / filename for filename in self.settings.view_sql_files]
             db.run_sql_files(sql_files)
+            logger.info("[4統合 3/3] 完了 (%.2f秒)", time.perf_counter() - step_start)
 
-            logger.info("[4統合 4/4] raw起点の更新処理が完了")
+            logger.info("raw起点の更新処理が完了 (総時間 %.2f秒)", time.perf_counter() - total_start)
 
         self._run_async(
-            "応募者raw起点のマスク更新＋マスタ集計＋View更新",
+            "応募者raw起点のマスク更新＋stg/mart集計＋View更新",
             _task,
             confirm_message=(
                 "raw.applicant_raw を起点にPIIマスク対応表を更新し、"
-                "マスタ更新・stg/mart再集計・View更新を連続実行します。\n"
+                "stg/mart再集計・View更新を連続実行します。\n"
+                "（マスタ更新は M1〜M3 のマスタ取込時のみ行われます。本処理では更新しません）\n"
                 "（事前に 2) で応募者raw投入を完了していることを確認してください）\n"
                 "実行しますか？"
             ),
